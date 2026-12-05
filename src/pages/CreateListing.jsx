@@ -1,10 +1,15 @@
 import { useState, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { UploadCloud, X, ArrowLeft, Info, Sparkles, CheckCircle2 } from 'lucide-react'
+import { UploadCloud, X, ArrowLeft, Info, Sparkles, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { categoryList } from '../data/categories'
-import { supabase } from '../lib/supabase'
+import { supabase, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { compressMultipleImages } from '../lib/imageOptimizer'
+import {
+  validateImageFiles,
+  validateListingForm,
+  formatSupabaseError,
+} from '../lib/validators'
 
 // Opsi kondisi barang sesuai kesepakatan desain
 const conditionOptions = [
@@ -45,6 +50,8 @@ export default function CreateListing() {
   const [isOptimizingImages, setIsOptimizingImages] = useState(false)
   const [optimizingProgress, setOptimizingProgress] = useState({ current: 0, total: 0 })
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
 
   // Handler umum untuk perubahan input teks, select, dan textarea
   const handleInputChange = (e) => {
@@ -53,21 +60,29 @@ export default function CreateListing() {
       ...prev,
       [name]: type === 'checkbox' ? checked : value,
     }))
+    if (errorMessage) setErrorMessage('')
   }
 
   // Handler pemilihan file foto (maksimal 5 foto) dengan kompresi otomatis WebP
   const handleImageChange = async (e) => {
     const files = Array.from(e.target.files || [])
     if (!files.length) return
+    setErrorMessage('')
 
     // Batasi akumulasi foto maksimal 5 foto
     const remainingSlots = 5 - imageFiles.length
     if (remainingSlots <= 0) {
-      alert('Maksimal 5 foto barang.')
+      setErrorMessage('Maksimal 5 foto barang per iklan.')
       return
     }
 
     const selectedFiles = files.slice(0, remainingSlots)
+    const fileValidation = validateImageFiles(selectedFiles)
+    if (!fileValidation.valid) {
+      setErrorMessage(fileValidation.message)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
 
     setIsOptimizingImages(true)
     setOptimizingProgress({ current: 1, total: selectedFiles.length })
@@ -124,40 +139,28 @@ export default function CreateListing() {
   */
   const handleSubmit = async (e) => {
     e.preventDefault()
+    setErrorMessage('')
+    setSuccessMessage('')
 
     // Validasi autentikasi user
     if (!user) {
-      alert('Silakan login terlebih dahulu untuk memasang iklan.')
       navigate('/login')
       return
     }
 
-    // Validasi minimal 1 foto dipilih
-    if (imageFiles.length === 0) {
-      alert('Mohon pilih minimal 1 foto barang.')
-      return
-    }
-
-    // Validasi input form
-    if (!formData.title.trim()) {
-      alert('Mohon isi judul barang.')
-      return
-    }
-    if (!formData.category) {
-      alert('Mohon pilih kategori barang.')
-      return
-    }
-    if (!formData.price || Number(formData.price) <= 0) {
-      alert('Mohon masukkan harga yang valid.')
+    // Validasi seluruh input form sisi klien
+    const validation = validateListingForm(formData, imageFiles.length)
+    if (!validation.valid) {
+      setErrorMessage(validation.message)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
 
     setIsSubmitting(true)
+    const uploadedImageUrls = []
 
     try {
       // Step 1: Upload seluruh foto ke bucket 'product_images'
-      const uploadedImageUrls = []
-
       for (const file of imageFiles) {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
         const filePath = `${user.id}/${Date.now()}-${safeName}`
@@ -188,7 +191,6 @@ export default function CreateListing() {
         {
           id: user.id,
           full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Mahasiswa Polinus',
-          nim: user.user_metadata?.nim || '-',
           whatsapp_number: user.user_metadata?.whatsapp_number || '',
         },
         { onConflict: 'id', ignoreDuplicates: true }
@@ -216,11 +218,20 @@ export default function CreateListing() {
         throw insertError
       }
 
-      alert('Iklan berhasil ditayangkan!')
-      navigate('/')
+      setSuccessMessage('Iklan berhasil ditayangkan! Mengalihkan ke beranda...')
+      setTimeout(() => {
+        navigate('/')
+      }, 900)
     } catch (error) {
       console.error('Gagal menayangkan iklan:', error)
-      alert(`Gagal menayangkan iklan: ${error.message || 'Terjadi kesalahan saat menyimpan data.'}`)
+      // Rollback: bersihkan file foto yang sudah terlanjur terupload jika insert database gagal
+      if (uploadedImageUrls.length > 0) {
+        await deleteStorageFiles(uploadedImageUrls)
+      }
+      setErrorMessage(
+        formatSupabaseError(error, 'Gagal menayangkan iklan. Silakan periksa input Anda dan coba lagi.')
+      )
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } finally {
       setIsSubmitting(false)
     }
@@ -249,6 +260,20 @@ export default function CreateListing() {
               Isi informasi barang preloved Anda secara jujur agar cepat laku dan dipercaya sesama mahasiswa Polinus.
             </p>
           </div>
+
+          {errorMessage && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {successMessage && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <span className="font-medium">{successMessage}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-6">
             {/* 1. UPLOAD FOTO BARANG */}
@@ -355,14 +380,20 @@ export default function CreateListing() {
 
             {/* 2. JUDUL BARANG */}
             <div>
-              <label htmlFor="title" className="block text-sm font-semibold text-slate-700">
-                Judul Barang <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="title" className="block text-sm font-semibold text-slate-700">
+                  Judul Barang <span className="text-red-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  {formData.title.trim().length}/100
+                </span>
+              </div>
               <input
                 id="title"
                 name="title"
                 type="text"
                 required
+                maxLength={100}
                 placeholder="Contoh: Kipas Angin Miyako Meja 3 Kecepatan"
                 value={formData.title}
                 onChange={handleInputChange}
@@ -442,14 +473,20 @@ export default function CreateListing() {
 
             {/* 5. DESKRIPSI BARANG */}
             <div>
-              <label htmlFor="description" className="block text-sm font-semibold text-slate-700">
-                Deskripsi Lengkap <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="description" className="block text-sm font-semibold text-slate-700">
+                  Deskripsi Lengkap <span className="text-red-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  {formData.description.trim().length}/2000
+                </span>
+              </div>
               <textarea
                 id="description"
                 name="description"
                 rows={5}
                 required
+                maxLength={2000}
                 placeholder="Jelaskan spesifikasi, masa pemakaian, kelengkapan barang, serta kekurangan/minus fisik jika ada (misal ada lecet, baterai drop, dll)."
                 value={formData.description}
                 onChange={handleInputChange}

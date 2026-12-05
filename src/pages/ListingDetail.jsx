@@ -1,9 +1,26 @@
 import { useState, useEffect } from 'react'
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
-import { Share2, Flag, Check, ArrowLeft, Heart, Edit3, Trash2 } from 'lucide-react'
+import {
+  Share2,
+  Flag,
+  Check,
+  ArrowLeft,
+  Heart,
+  Edit3,
+  Trash2,
+  AlertCircle,
+  X,
+  ShieldAlert,
+} from 'lucide-react'
 import ProductCard from '../components/ProductCard'
 import { supabase, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import {
+  REPORT_REASONS,
+  normalizeWhatsApp,
+  validateReportForm,
+  formatSupabaseError,
+} from '../lib/validators'
 
 const formatRupiah = (value) =>
   new Intl.NumberFormat('id-ID', {
@@ -34,11 +51,20 @@ export default function ListingDetail() {
   const [similarProducts, setSimilarProducts] = useState([])
   const [isLoading, setIsLoading] = useState(true)
 
-  // State galeri foto dan salin tautan
+  // State galeri foto, salin tautan, & notifikasi inline
   const [activeImageIndex, setActiveImageIndex] = useState(0)
   const [copied, setCopied] = useState(false)
   const [isSaved, setIsSaved] = useState(false)
   const [isSavingBookmark, setIsSavingBookmark] = useState(false)
+  const [feedbackBanner, setFeedbackBanner] = useState(null)
+
+  // State modal pelaporan iklan (Sprint 3)
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false)
+  const [reportReason, setReportReason] = useState('')
+  const [reportDetails, setReportDetails] = useState('')
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false)
+  const [reportError, setReportError] = useState('')
+  const [reportSuccess, setReportSuccess] = useState('')
 
   /*
     ========================================================================
@@ -48,6 +74,12 @@ export default function ListingDetail() {
   useEffect(() => {
     setActiveImageIndex(0)
     setCopied(false)
+    setFeedbackBanner(null)
+    setIsReportModalOpen(false)
+    setReportReason('')
+    setReportDetails('')
+    setReportError('')
+    setReportSuccess('')
     window.scrollTo({ top: 0, behavior: 'smooth' })
 
     async function fetchListingDetail() {
@@ -163,19 +195,7 @@ export default function ListingDetail() {
       whatsapp_number: '',
     }
 
-  /*
-    Format nomor WhatsApp ke standar API wa.me (tanpa +, tanpa spasi/strip):
-    - "0812..."   -> "62812..."
-    - "+62812..." -> "62812..."
-    - "812..."    -> "62812..."
-    - "62812..."  -> tetap
-  */
-  let sellerWa = String(seller.whatsapp_number || '').replace(/[^0-9]/g, '')
-  if (sellerWa.startsWith('0')) {
-    sellerWa = '62' + sellerWa.slice(1)
-  } else if (sellerWa.startsWith('8')) {
-    sellerWa = '62' + sellerWa
-  }
+  const sellerWa = normalizeWhatsApp(seller.whatsapp_number)
 
   // Pesan WhatsApp ke Penjual
   const waBuyerMessage = `Halo kak ${seller.full_name || 'Penjual'}, saya tertarik dengan barang "${title}" yang dijual di Polinus Preloved.`
@@ -183,9 +203,12 @@ export default function ListingDetail() {
     ? `https://wa.me/${sellerWa}?text=${encodeURIComponent(waBuyerMessage)}`
     : ''
 
-  // Pesan WhatsApp ke Admin untuk Laporkan Iklan
-  const waReportMessage = `Halo Admin Polinus Preloved, saya ingin melaporkan iklan ini karena mencurigakan / tidak sesuai aturan:\n\nID: ${id}\nJudul: ${title}\nPenjual: ${seller.full_name}`
-  const waReportLink = `https://wa.me/628000000000?text=${encodeURIComponent(waReportMessage)}`
+  // Opsional eskalasi WhatsApp admin jika dikonfigurasi via env
+  const adminWa = normalizeWhatsApp(import.meta.env.VITE_ADMIN_WHATSAPP)
+  const waReportMessage = `Halo Admin Polinus Preloved, saya ingin melaporkan iklan ini:\n\nID: ${id}\nJudul: ${title}\nPenjual: ${seller.full_name}`
+  const waReportFallbackLink = adminWa
+    ? `https://wa.me/${adminWa}?text=${encodeURIComponent(waReportMessage)}`
+    : ''
 
   // Validasi foto galeri
   const images =
@@ -203,14 +226,21 @@ export default function ListingDetail() {
     ========================================================================
   */
   const handleContactSeller = () => {
+    setFeedbackBanner(null)
     if (!isLoggedIn) {
-      alert('Silakan login atau daftar terlebih dahulu untuk menghubungi penjual.')
-      navigate('/login', { state: { from: location } })
+      setFeedbackBanner({
+        type: 'info',
+        text: 'Silakan masuk ke akun Anda terlebih dahulu untuk menghubungi penjual via WhatsApp.',
+        requireAuth: true,
+      })
       return
     }
 
     if (!waSellerLink) {
-      alert('Penjual belum mencantumkan nomor WhatsApp aktif.')
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Penjual belum mencantumkan nomor WhatsApp aktif di profilnya.',
+      })
       return
     }
 
@@ -227,6 +257,7 @@ export default function ListingDetail() {
     )
     if (!konfirmasi) return
 
+    setFeedbackBanner(null)
     try {
       // 1. Bersihkan file foto dari Supabase Storage
       if (listing && Array.isArray(listing.image_urls) && listing.image_urls.length > 0) {
@@ -242,11 +273,13 @@ export default function ListingDetail() {
 
       if (error) throw error
 
-      alert('Iklan dan foto berhasil dihapus.')
       navigate('/profile')
     } catch (err) {
       console.error('Gagal menghapus iklan:', err)
-      alert(`Gagal menghapus iklan: ${err.message || 'Terjadi kesalahan sistem.'}`)
+      setFeedbackBanner({
+        type: 'error',
+        text: formatSupabaseError(err, 'Gagal menghapus iklan.'),
+      })
     }
   }
 
@@ -259,15 +292,19 @@ export default function ListingDetail() {
         setTimeout(() => setCopied(false), 2500)
       }
     } catch {
-      // Fallback
+      // Fallback jika clipboard browser dibatasi
     }
   }
 
   // Handler Simpan / Batal Simpan Barang (Wishlist)
   const handleToggleSave = async () => {
+    setFeedbackBanner(null)
     if (!isLoggedIn || !user) {
-      alert('Silakan login atau daftar terlebih dahulu untuk menyimpan barang ke wishlist Anda.')
-      navigate('/login', { state: { from: location } })
+      setFeedbackBanner({
+        type: 'info',
+        text: 'Silakan masuk ke akun Anda untuk menyimpan barang ke wishlist.',
+        requireAuth: true,
+      })
       return
     }
 
@@ -285,6 +322,10 @@ export default function ListingDetail() {
 
         if (error) throw error
         setIsSaved(false)
+        setFeedbackBanner({
+          type: 'info',
+          text: 'Barang dihapus dari daftar simpanan Anda.',
+        })
       } else {
         // Simpan ke daftar simpanan
         const { error } = await supabase
@@ -296,12 +337,91 @@ export default function ListingDetail() {
 
         if (error) throw error
         setIsSaved(true)
+        setFeedbackBanner({
+          type: 'success',
+          text: 'Barang ditambahkan ke wishlist (Profil > Barang Disimpan).',
+        })
       }
     } catch (err) {
       console.error('Gagal memperbarui status simpan:', err)
-      alert(`Gagal menyimpan barang: ${err.message || 'Terjadi kesalahan sistem.'}`)
+      setFeedbackBanner({
+        type: 'error',
+        text: formatSupabaseError(err, 'Gagal memperbarui status simpan.'),
+      })
     } finally {
       setIsSavingBookmark(false)
+    }
+  }
+
+  // Handler Buka Modal Pelaporan Iklan
+  const handleOpenReportModal = () => {
+    setFeedbackBanner(null)
+    if (!isLoggedIn || !user) {
+      setFeedbackBanner({
+        type: 'info',
+        text: 'Silakan masuk ke akun Anda terlebih dahulu untuk melaporkan iklan.',
+        requireAuth: true,
+      })
+      return
+    }
+    if (isOwner) {
+      setFeedbackBanner({
+        type: 'info',
+        text: 'Anda tidak dapat melaporkan iklan milik Anda sendiri.',
+      })
+      return
+    }
+    setReportError('')
+    setReportSuccess('')
+    setIsReportModalOpen(true)
+  }
+
+  // Handler Kirim Laporan Iklan ke Supabase (`public.reports`)
+  const handleSubmitReport = async (e) => {
+    e.preventDefault()
+    setReportError('')
+    setReportSuccess('')
+
+    const validation = validateReportForm(reportReason, reportDetails)
+    if (!validation.valid) {
+      setReportError(validation.message)
+      return
+    }
+
+    setIsSubmittingReport(true)
+    try {
+      const { error } = await supabase.from('reports').insert({
+        listing_id: id,
+        reporter_id: user.id,
+        reason: validation.value.reason,
+        details: validation.value.details,
+      })
+
+      if (error) throw error
+
+      setReportSuccess(
+        'Terima kasih! Laporan Anda telah dicatat oleh sistem dan akan ditinjau oleh admin.'
+      )
+      setReportReason('')
+      setReportDetails('')
+    } catch (err) {
+      console.error('Gagal mengirim laporan iklan:', err)
+      const msgLower = String(err?.message || '').toLowerCase()
+      if (
+        err?.code === '42P01' ||
+        err?.code === 'PGRST205' ||
+        msgLower.includes('schema cache')
+      ) {
+        setReportError(
+          'Tabel "reports" belum dibuat di Supabase SQL Editor. Jalankan file supabase/schema.sql untuk mengaktifkan pelaporan database.'
+        )
+      } else {
+        setReportError(
+          formatSupabaseError(err, 'Gagal mengirim laporan. Silakan coba lagi.')
+        )
+      }
+    } finally {
+      setIsSubmittingReport(false)
     }
   }
 
@@ -514,18 +634,188 @@ export default function ListingDetail() {
               </button>
 
               {/* Tombol 3: Laporkan */}
-              <a
-                href={waReportLink}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
+                onClick={handleOpenReportModal}
                 className="flex items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50/40 py-2.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 hover:border-red-300"
               >
                 <Flag className="h-4 w-4 text-red-400" />
                 <span>Laporkan</span>
-              </a>
+              </button>
             </div>
+
+            {/* Banner Feedback Inline (Error / Sukses / Auth Guard) */}
+            {feedbackBanner && (
+              <div
+                className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs ${
+                  feedbackBanner.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : feedbackBanner.type === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-blue-200 bg-blue-50 text-blue-900'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{feedbackBanner.text}</span>
+                </div>
+                {feedbackBanner.requireAuth && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/login', { state: { from: location } })}
+                    className="rounded-md bg-blue-900 px-3 py-1 font-semibold text-white hover:bg-blue-800"
+                  >
+                    Masuk Sekarang
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
+
+        {/* MODAL PELAPORAN IKLAN (SPRINT 3) */}
+        {isReportModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="report-modal-title"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600">
+                    <ShieldAlert className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 id="report-modal-title" className="text-base font-bold text-slate-900">
+                      Laporkan Iklan
+                    </h2>
+                    <p className="text-[11px] text-slate-500 line-clamp-1">
+                      {title}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsReportModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  aria-label="Tutup modal pelaporan"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {reportError && (
+                <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+                  <div className="space-y-1">
+                    <p>{reportError}</p>
+                    {waReportFallbackLink && (
+                      <a
+                        href={waReportFallbackLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block font-semibold underline hover:text-red-900"
+                      >
+                        Kirim laporan via WhatsApp Admin →
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {reportSuccess ? (
+                <div className="mt-4 space-y-4">
+                  <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800">
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>{reportSuccess}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsReportModalOpen(false)}
+                    className="w-full rounded-lg bg-blue-900 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitReport} className="mt-4 space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Alasan Pelaporan <span className="text-red-500">*</span>
+                    </label>
+                    <div className="mt-2 space-y-2">
+                      {REPORT_REASONS.map((reasonOption) => (
+                        <label
+                          key={reasonOption}
+                          className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-2.5 text-xs transition-colors ${
+                            reportReason === reasonOption
+                              ? 'border-blue-900 bg-blue-50/70 font-semibold text-blue-900'
+                              : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="reportReason"
+                            value={reasonOption}
+                            checked={reportReason === reasonOption}
+                            onChange={(e) => {
+                              setReportReason(e.target.value)
+                              if (reportError) setReportError('')
+                            }}
+                            className="accent-blue-900"
+                          />
+                          <span>{reasonOption}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="reportDetails" className="block text-xs font-semibold text-slate-700">
+                        Keterangan Tambahan {reportReason === 'Lainnya' ? '(Wajib)' : '(Opsional)'}
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        {reportDetails.trim().length}/500
+                      </span>
+                    </div>
+                    <textarea
+                      id="reportDetails"
+                      rows={3}
+                      maxLength={500}
+                      placeholder="Jelaskan secara singkat pelanggaran atau hal mencurigakan pada iklan ini..."
+                      value={reportDetails}
+                      onChange={(e) => {
+                        setReportDetails(e.target.value)
+                        if (reportError) setReportError('')
+                      }}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 p-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    />
+                  </div>
+
+                  <div className="flex gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsReportModalOpen(false)}
+                      className="flex-1 rounded-lg border border-slate-200 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingReport}
+                      className="flex-1 rounded-lg bg-red-600 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {isSubmittingReport ? 'Mengirim...' : 'Kirim Laporan'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* SECTION: Produk Serupa */}
         {similarProducts.length > 0 && (

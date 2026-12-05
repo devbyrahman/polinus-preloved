@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import {
-  User,
   Phone,
   Mail,
   Package,
@@ -11,14 +10,19 @@ import {
   ExternalLink,
   ShieldCheck,
   Check,
-  X,
   LogOut,
   Sparkles,
   Heart,
-  Bookmark,
+  AlertCircle,
+  BarChart3,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { supabase, deleteStorageFiles } from '../lib/supabase'
+import {
+  validateFullName,
+  validateWhatsApp,
+  formatSupabaseError,
+} from '../lib/validators'
 
 const formatRupiah = (value) =>
   new Intl.NumberFormat('id-ID', {
@@ -32,7 +36,6 @@ const FALLBACK_PROFILE_IMG =
 
 export default function Profile() {
   const { user, profile, logout, refreshProfile } = useAuth()
-  const navigate = useNavigate()
 
   // State tab aktif ('my_listings' | 'saved_listings')
   const [activeTab, setActiveTab] = useState('my_listings')
@@ -53,6 +56,8 @@ export default function Profile() {
   })
   const [isSavingProfile, setIsSavingProfile] = useState(false)
   const [profileSuccessMsg, setProfileSuccessMsg] = useState('')
+  const [profileErrorMsg, setProfileErrorMsg] = useState('')
+  const [actionFeedback, setActionFeedback] = useState(null)
 
   // Inisialisasi form edit profil saat data profil dimuat
   useEffect(() => {
@@ -145,6 +150,7 @@ export default function Profile() {
     )
     if (!konfirmasi) return
 
+    setActionFeedback(null)
     try {
       const listingToDelete = myListings.find((item) => item.id === listingId)
 
@@ -165,15 +171,22 @@ export default function Profile() {
       }
 
       setMyListings((prev) => prev.filter((item) => item.id !== listingId))
-      alert('Iklan dan file foto berhasil dihapus.')
+      setActionFeedback({
+        type: 'success',
+        text: `Iklan "${title}" dan file fotonya berhasil dihapus.`,
+      })
     } catch (err) {
       console.error('Gagal menghapus iklan:', err)
-      alert(`Gagal menghapus iklan: ${err.message || 'Terjadi kesalahan sistem.'}`)
+      setActionFeedback({
+        type: 'error',
+        text: formatSupabaseError(err, 'Gagal menghapus iklan.'),
+      })
     }
   }
 
   // Handler Hapus Barang dari Wishlist / Simpanan
   const handleRemoveSaved = async (listingId, title) => {
+    setActionFeedback(null)
     try {
       const { error } = await supabase
         .from('saved_listings')
@@ -184,23 +197,35 @@ export default function Profile() {
       if (error) throw error
 
       setSavedListings((prev) => prev.filter((item) => item.id !== listingId))
+      setActionFeedback({
+        type: 'info',
+        text: `"${title}" dihapus dari daftar simpanan.`,
+      })
     } catch (err) {
       console.error('Gagal menghapus barang dari simpanan:', err)
-      alert(`Gagal menghapus dari simpanan: ${err.message || 'Terjadi kesalahan sistem.'}`)
+      setActionFeedback({
+        type: 'error',
+        text: formatSupabaseError(err, 'Gagal menghapus dari simpanan.'),
+      })
     }
   }
 
   // Handler Simpan Perubahan Profil (Nama & WhatsApp)
   const handleSaveProfile = async (e) => {
     e.preventDefault()
-    if (!editForm.fullName.trim()) {
-      alert('Nama lengkap tidak boleh kosong.')
+    setProfileErrorMsg('')
+    setProfileSuccessMsg('')
+
+    const nameCheck = validateFullName(editForm.fullName)
+    if (!nameCheck.valid) {
+      setProfileErrorMsg(nameCheck.message)
       return
     }
 
-    let cleanWa = editForm.whatsappNumber.trim().replace(/[^0-9]/g, '')
-    if (cleanWa.startsWith('0')) {
-      cleanWa = '62' + cleanWa.slice(1)
+    const waCheck = validateWhatsApp(editForm.whatsappNumber)
+    if (!waCheck.valid) {
+      setProfileErrorMsg(waCheck.message)
+      return
     }
 
     setIsSavingProfile(true)
@@ -209,8 +234,8 @@ export default function Profile() {
         .from('profiles')
         .upsert({
           id: user.id,
-          full_name: editForm.fullName.trim(),
-          whatsapp_number: cleanWa,
+          full_name: nameCheck.value,
+          whatsapp_number: waCheck.value,
         })
 
       if (error) {
@@ -228,7 +253,9 @@ export default function Profile() {
       }, 1500)
     } catch (err) {
       console.error('Gagal memperbarui profil:', err)
-      alert(`Gagal memperbarui profil: ${err.message || 'Terjadi kesalahan sistem.'}`)
+      setProfileErrorMsg(
+        formatSupabaseError(err, 'Gagal memperbarui profil. Silakan coba lagi.')
+      )
     } finally {
       setIsSavingProfile(false)
     }
@@ -244,6 +271,21 @@ export default function Profile() {
 
   // Total estimasi nilai barang yang sedang dijual
   const totalNilaiBarang = myListings.reduce((acc, curr) => acc + (Number(curr.price) || 0), 0)
+
+  // Agregasi kategori dagangan milik penjual untuk visualisasi ringkas
+  const categoryBreakdown = Object.entries(
+    myListings.reduce((acc, item) => {
+      const cat = item.category || 'Kategori Lainnya'
+      acc[cat] = (acc[cat] || 0) + 1
+      return acc
+    }, {})
+  )
+    .map(([name, count]) => ({
+      name,
+      count,
+      percent: myListings.length > 0 ? Math.round((count / myListings.length) * 100) : 0,
+    }))
+    .sort((a, b) => b.count - a.count)
 
   return (
     <div className="min-h-screen bg-slate-50 py-8">
@@ -321,6 +363,13 @@ export default function Profile() {
               <p className="mt-0.5 text-xs text-slate-500">
                 Data nomor WhatsApp digunakan pembeli untuk menghubungi Anda secara langsung.
               </p>
+
+              {profileErrorMsg && (
+                <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-red-500" />
+                  <span>{profileErrorMsg}</span>
+                </div>
+              )}
 
               {profileSuccessMsg && (
                 <div className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 border border-emerald-200 p-2.5 text-xs text-emerald-800">
@@ -430,7 +479,64 @@ export default function Profile() {
               </p>
             </button>
           </div>
+
+          {/* VISUALISASI SEBARAN KATEGORI DAGANGAN PENJUAL */}
+          {categoryBreakdown.length > 0 && (
+            <div className="mt-5 rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <BarChart3 className="h-4 w-4 text-blue-900" />
+                <span>Komposisi Kategori Dagangan Anda</span>
+              </div>
+              <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {categoryBreakdown.map((cat) => (
+                  <div key={cat.name} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700 truncate pr-2">{cat.name}</span>
+                      <span className="shrink-0 font-bold text-blue-900">
+                        {cat.count} item ({cat.percent}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className="h-full rounded-full bg-blue-900 transition-all duration-500"
+                        style={{ width: `${Math.max(cat.percent, 8)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* BANNER FEEDBACK INLINE AKSI HAPUS / SIMPAN */}
+        {actionFeedback && (
+          <div
+            className={`mt-5 flex items-center justify-between rounded-xl border p-3.5 text-xs shadow-xs ${
+              actionFeedback.type === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : actionFeedback.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-blue-200 bg-blue-50 text-blue-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {actionFeedback.type === 'error' ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-500" />
+              ) : (
+                <Check className="h-4 w-4 shrink-0" />
+              )}
+              <span>{actionFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
 
         {/* TAB NAVIGATION: DAGANGAN SAYA & BARANG DISIMPAN */}
         <div className="mt-8">

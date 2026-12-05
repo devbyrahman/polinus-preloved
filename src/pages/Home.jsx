@@ -1,16 +1,19 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import { BarChart3, ArrowRight } from 'lucide-react'
 import ListingSection from '../components/ListingSection'
 import { supabase } from '../lib/supabase'
+import { categoryList } from '../data/categories'
 
 export default function Home() {
   const [listings, setListings] = useState([])
   const [isLoading, setIsLoading] = useState(true)
 
-  // State statistik real-time dari Supabase
+  // State statistik real-time & distribusi kategori dari Supabase
   const [stats, setStats] = useState({
     userCount: 0,
     listingCount: 0,
+    categoryStats: [],
     isLoading: true,
   })
 
@@ -23,29 +26,50 @@ export default function Home() {
     async function fetchHomeData() {
       setIsLoading(true)
       try {
-        // 1. Ambil 6 barang terbaru
-        const { data: newestData, error: newestError } = await supabase
-          .from('listings')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(6)
+        // Ambil 6 barang terbaru, jumlah pendaftar, dan distribusi kategori secara paralel
+        const [newestRes, usersRes, allCategoriesRes] = await Promise.all([
+          supabase
+            .from('listings')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(6),
+          supabase.from('profiles').select('*', { count: 'exact', head: true }),
+          supabase.from('listings').select('category'),
+        ])
 
-        if (newestError) {
-          console.error('Gagal mengambil koleksi terbaru:', newestError)
+        if (newestRes.error) {
+          console.error('Gagal mengambil koleksi terbaru:', newestRes.error)
           setListings([])
         } else {
-          setListings(newestData || [])
+          setListings(newestRes.data || [])
         }
 
-        // 2. Ambil total real jumlah mahasiswa dan total barang tersedia
-        const [usersRes, listingsRes] = await Promise.all([
-          supabase.from('profiles').select('*', { count: 'exact', head: true }),
-          supabase.from('listings').select('*', { count: 'exact', head: true }),
-        ])
+        const categoryRows = allCategoriesRes.data || []
+        const totalListings = categoryRows.length
+
+        // Agregasi jumlah barang per kategori untuk visualisasi data
+        const countMap = categoryRows.reduce((acc, row) => {
+          const catName = row.category || 'Kategori Lainnya'
+          acc[catName] = (acc[catName] || 0) + 1
+          return acc
+        }, {})
+
+        const formattedCategories = Object.entries(countMap)
+          .map(([name, count]) => {
+            const matchedMeta = categoryList.find((c) => c.name === name)
+            return {
+              name,
+              count,
+              percent: totalListings > 0 ? Math.round((count / totalListings) * 100) : 0,
+              icon: matchedMeta?.icon || BarChart3,
+            }
+          })
+          .sort((a, b) => b.count - a.count)
 
         setStats({
           userCount: usersRes.count ?? 0,
-          listingCount: listingsRes.count ?? 0,
+          listingCount: totalListings,
+          categoryStats: formattedCategories,
           isLoading: false,
         })
       } catch (err) {
@@ -158,6 +182,63 @@ export default function Home() {
                 Pasang Iklan Sekarang
               </Link>
             </div>
+          )}
+
+          {/* ===== VISUALISASI DATA: SEBARAN BARANG PER KATEGORI (SPRINT 3) ===== */}
+          {!stats.isLoading && stats.categoryStats.length > 0 && (
+            <section className="mt-10 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-900">
+                    <BarChart3 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Distribusi Kategori Katalog
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Ringkasan real-time {stats.listingCount} barang tersedia di seluruh kategori
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to="/katalog"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-900 hover:underline"
+                >
+                  <span>Eksplor Semua Kategori</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+
+              <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {stats.categoryStats.map((cat) => {
+                  const Icon = cat.icon
+                  return (
+                    <Link
+                      key={cat.name}
+                      to={`/katalog?category=${encodeURIComponent(cat.name)}`}
+                      className="group rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:border-blue-900/30 hover:bg-blue-50/40"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-slate-800 group-hover:text-blue-900 truncate">
+                          <Icon className="h-4 w-4 shrink-0 text-blue-900" />
+                          <span className="truncate">{cat.name}</span>
+                        </span>
+                        <span className="shrink-0 font-bold text-blue-900">
+                          {cat.count} <span className="font-normal text-slate-500">({cat.percent}%)</span>
+                        </span>
+                      </div>
+                      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full bg-blue-900 transition-all duration-500 group-hover:bg-sky-500"
+                          style={{ width: `${Math.max(cat.percent, 6)}%` }}
+                        />
+                      </div>
+                    </Link>
+                  )
+                })}
+              </div>
+            </section>
           )}
         </div>
       </div>

@@ -1,10 +1,15 @@
 import { useState, useEffect, useRef } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
-import { UploadCloud, X, ArrowLeft, Info, Trash2, Sparkles } from 'lucide-react'
+import { UploadCloud, X, ArrowLeft, Info, Sparkles, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { categoryList } from '../data/categories'
 import { supabase, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { compressMultipleImages } from '../lib/imageOptimizer'
+import {
+  validateImageFiles,
+  validateListingForm,
+  formatSupabaseError,
+} from '../lib/validators'
 
 const conditionOptions = [
   '100% Baru',
@@ -22,6 +27,9 @@ export default function EditListing() {
 
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
+  const [loadError, setLoadError] = useState('')
 
   const [formData, setFormData] = useState({
     title: '',
@@ -61,15 +69,13 @@ export default function EditListing() {
           .single()
 
         if (error || !data) {
-          alert('Iklan tidak ditemukan.')
-          navigate('/profile')
+          setLoadError('Iklan tidak ditemukan atau sudah dihapus.')
           return
         }
 
         // Pastikan hanya pemilik iklan yang bisa mengedit
         if (user && data.seller_id !== user.id) {
-          alert('Anda tidak memiliki izin untuk mengedit iklan ini.')
-          navigate(`/listing/${id}`)
+          setLoadError('Anda tidak memiliki izin untuk mengedit iklan ini.')
           return
         }
 
@@ -96,8 +102,7 @@ export default function EditListing() {
         setExistingImages(Array.isArray(data.image_urls) ? data.image_urls : [])
       } catch (err) {
         console.error('Error saat memuat data iklan:', err)
-        alert('Terjadi kesalahan saat memuat data.')
-        navigate('/profile')
+        setLoadError(formatSupabaseError(err, 'Terjadi kesalahan saat memuat data iklan.'))
       } finally {
         setIsLoading(false)
       }
@@ -114,21 +119,29 @@ export default function EditListing() {
       ...prev,
       [name]: type === 'checkbox' ? checked : value,
     }))
+    if (errorMessage) setErrorMessage('')
   }
 
   // Tambah foto baru (maks total foto 5) dengan kompresi otomatis WebP
   const handleImageChange = async (e) => {
     const files = Array.from(e.target.files || [])
     if (!files.length) return
+    setErrorMessage('')
 
     const totalCurrent = existingImages.length + newImageFiles.length
     const remainingSlots = 5 - totalCurrent
     if (remainingSlots <= 0) {
-      alert('Maksimal total 5 foto barang.')
+      setErrorMessage('Maksimal total 5 foto barang per iklan.')
       return
     }
 
     const selectedFiles = files.slice(0, remainingSlots)
+    const fileValidation = validateImageFiles(selectedFiles)
+    if (!fileValidation.valid) {
+      setErrorMessage(fileValidation.message)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
 
     setIsOptimizingImages(true)
     setOptimizingProgress({ current: 1, total: selectedFiles.length })
@@ -188,32 +201,22 @@ export default function EditListing() {
   */
   const handleSubmit = async (e) => {
     e.preventDefault()
+    setErrorMessage('')
+    setSuccessMessage('')
 
     const totalImages = existingImages.length + newImageFiles.length
-    if (totalImages === 0) {
-      alert('Mohon sediakan minimal 1 foto barang.')
-      return
-    }
-
-    if (!formData.title.trim()) {
-      alert('Mohon isi judul barang.')
-      return
-    }
-    if (!formData.category) {
-      alert('Mohon pilih kategori barang.')
-      return
-    }
-    if (!formData.price || Number(formData.price) <= 0) {
-      alert('Mohon masukkan harga yang valid.')
+    const validation = validateListingForm(formData, totalImages)
+    if (!validation.valid) {
+      setErrorMessage(validation.message)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
 
     setIsSubmitting(true)
+    const newlyUploadedUrls = []
 
     try {
       // 1. Unggah foto-foto baru jika ada
-      const newlyUploadedUrls = []
-
       for (const file of newImageFiles) {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
         const filePath = `${user.id}/${Date.now()}-${safeName}`
@@ -273,11 +276,19 @@ export default function EditListing() {
         await deleteStorageFiles(removedExistingImages)
       }
 
-      alert('Iklan berhasil diperbarui!')
-      navigate(`/listing/${id}`)
+      setSuccessMessage('Perubahan iklan berhasil disimpan!')
+      setTimeout(() => {
+        navigate(`/listing/${id}`)
+      }, 900)
     } catch (error) {
       console.error('Gagal memperbarui iklan:', error)
-      alert(`Gagal memperbarui iklan: ${error.message || 'Terjadi kesalahan sistem.'}`)
+      if (newlyUploadedUrls.length > 0) {
+        await deleteStorageFiles(newlyUploadedUrls)
+      }
+      setErrorMessage(
+        formatSupabaseError(error, 'Gagal memperbarui iklan. Silakan coba lagi.')
+      )
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } finally {
       setIsSubmitting(false)
     }
@@ -288,6 +299,24 @@ export default function EditListing() {
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3">
         <div className="h-8 w-8 animate-spin rounded-full border-3 border-blue-900 border-t-transparent" />
         <p className="text-sm font-medium text-slate-500">Memuat data iklan...</p>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-16 text-center">
+        <div className="rounded-xl border border-red-200 bg-red-50 p-6">
+          <AlertCircle className="mx-auto h-8 w-8 text-red-500" />
+          <h1 className="mt-3 text-base font-bold text-slate-900">Tidak Dapat Memuat Iklan</h1>
+          <p className="mt-1 text-xs text-red-700">{loadError}</p>
+          <Link
+            to="/profile"
+            className="mt-4 inline-block rounded-lg bg-blue-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+          >
+            Kembali ke Profil
+          </Link>
+        </div>
       </div>
     )
   }
@@ -314,6 +343,20 @@ export default function EditListing() {
               Perbarui rincian, foto, harga, atau status penawaran barang Anda.
             </p>
           </div>
+
+          {errorMessage && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {successMessage && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <span className="font-medium">{successMessage}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-6">
             {/* 1. KELOLA FOTO BARANG */}
@@ -425,14 +468,20 @@ export default function EditListing() {
 
             {/* 2. JUDUL BARANG */}
             <div>
-              <label htmlFor="title" className="block text-sm font-semibold text-slate-700">
-                Judul Barang <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="title" className="block text-sm font-semibold text-slate-700">
+                  Judul Barang <span className="text-red-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  {formData.title.trim().length}/100
+                </span>
+              </div>
               <input
                 id="title"
                 name="title"
                 type="text"
                 required
+                maxLength={100}
                 value={formData.title}
                 onChange={handleInputChange}
                 className="mt-2 w-full rounded-md border border-slate-300 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-900"
@@ -507,14 +556,20 @@ export default function EditListing() {
 
             {/* 5. DESKRIPSI BARANG */}
             <div>
-              <label htmlFor="description" className="block text-sm font-semibold text-slate-700">
-                Deskripsi Lengkap <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="description" className="block text-sm font-semibold text-slate-700">
+                  Deskripsi Lengkap <span className="text-red-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  {formData.description.trim().length}/2000
+                </span>
+              </div>
               <textarea
                 id="description"
                 name="description"
                 rows={5}
                 required
+                maxLength={2000}
                 value={formData.description}
                 onChange={handleInputChange}
                 className="mt-2 w-full rounded-md border border-slate-300 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-900 leading-relaxed"

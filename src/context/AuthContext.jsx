@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase'
     langsung dari Supabase Auth.
   - `session`: objek sesi JWT token dari Supabase.
   - `user`: objek akun dari auth.users (id, email, dll).
-  - `profile`: data biodata mahasiswa dari tabel public.profiles (full_name, nim, whatsapp_number).
+  - `profile`: data biodata mahasiswa dari tabel public.profiles (full_name, whatsapp_number).
   - `loading`: boolean status saat memeriksa sesi awal di local storage.
   - `logout`: memicu supabase.auth.signOut() untuk menghapus sesi.
 */
@@ -41,11 +41,10 @@ export function AuthProvider({ children }) {
 
       // Jika data profil belum ada di tabel profiles, buatkan otomatis dari user_metadata
       const meta = userObj?.user_metadata
-      if (meta?.full_name || meta?.whatsapp_number || meta?.nim) {
+      if (meta?.full_name || meta?.whatsapp_number) {
         const fallbackProfile = {
           id: userId,
-          full_name: meta.full_name || 'Mahasiswa',
-          nim: meta.nim || '',
+          full_name: meta.full_name || 'Mahasiswa Polinus',
           whatsapp_number: meta.whatsapp_number || '',
         }
         const { data: created } = await supabase

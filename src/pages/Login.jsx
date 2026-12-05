@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { ArrowLeft, LogIn, AlertCircle } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { validateEmail, formatSupabaseError } from '../lib/validators'
 
 export default function Login() {
   const navigate = useNavigate()
@@ -42,11 +43,22 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setErrorMessage('')
+
+    const emailCheck = validateEmail(formData.email)
+    if (!emailCheck.valid) {
+      setErrorMessage(emailCheck.message)
+      return
+    }
+    if (!formData.password) {
+      setErrorMessage('Kata sandi wajib diisi.')
+      return
+    }
+
     setLoading(true)
 
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: formData.email.trim(),
+      const { error } = await supabase.auth.signInWithPassword({
+        email: emailCheck.value,
         password: formData.password,
       })
 
@@ -58,16 +70,9 @@ export default function Login() {
       navigate(from, { replace: true })
     } catch (err) {
       console.error('Login gagal:', err)
-      const rawMsg = err.message || ''
-      if (rawMsg === 'Invalid login credentials') {
-        setErrorMessage('Email atau kata sandi salah. Silakan periksa kembali.')
-      } else if (rawMsg.toLowerCase().includes('email not confirmed')) {
-        setErrorMessage(
-          'Email belum dikonfirmasi! Di dashboard Supabase, matikan toggle "Confirm email" di menu Sign In / Providers > Email, atau klik titik tiga (...) pada user lalu pilih "Confirm user".'
-        )
-      } else {
-        setErrorMessage(rawMsg || 'Terjadi kesalahan saat masuk. Silakan coba lagi.')
-      }
+      setErrorMessage(
+        formatSupabaseError(err, 'Terjadi kesalahan saat masuk. Silakan coba lagi.')
+      )
     } finally {
       setLoading(false)
     }

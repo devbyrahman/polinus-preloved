@@ -2,6 +2,13 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, UserPlus, AlertCircle } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import {
+  validateFullName,
+  validateWhatsApp,
+  validateEmail,
+  validatePassword,
+  formatSupabaseError,
+} from '../lib/validators'
 
 export default function Register() {
   const navigate = useNavigate()
@@ -43,23 +50,43 @@ export default function Register() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setErrorMessage('')
-    setLoading(true)
 
-    // Standarisasi nomor WhatsApp ke format internasional 628...
-    let cleanWa = formData.whatsapp.trim().replace(/[^0-9]/g, '')
-    if (cleanWa.startsWith('0')) {
-      cleanWa = '62' + cleanWa.slice(1)
+    // Validasi input sisi klien sebelum menghubungi server Supabase
+    const nameCheck = validateFullName(formData.fullName)
+    if (!nameCheck.valid) {
+      setErrorMessage(nameCheck.message)
+      return
     }
+
+    const waCheck = validateWhatsApp(formData.whatsapp)
+    if (!waCheck.valid) {
+      setErrorMessage(waCheck.message)
+      return
+    }
+
+    const emailCheck = validateEmail(formData.email)
+    if (!emailCheck.valid) {
+      setErrorMessage(emailCheck.message)
+      return
+    }
+
+    const passCheck = validatePassword(formData.password)
+    if (!passCheck.valid) {
+      setErrorMessage(passCheck.message)
+      return
+    }
+
+    setLoading(true)
 
     try {
       // 1. Panggil Supabase Auth SignUp
       const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: formData.email.trim(),
+        email: emailCheck.value,
         password: formData.password,
         options: {
           data: {
-            full_name: formData.fullName.trim(),
-            whatsapp_number: cleanWa,
+            full_name: nameCheck.value,
+            whatsapp_number: waCheck.value,
           },
         },
       })
@@ -73,25 +100,23 @@ export default function Register() {
         const { error: profileError } = await supabase.from('profiles').insert([
           {
             id: authData.user.id,
-            full_name: formData.fullName.trim(),
-            whatsapp_number: cleanWa,
+            full_name: nameCheck.value,
+            whatsapp_number: waCheck.value,
           },
         ])
 
         if (profileError) {
           console.error('Gagal menyimpan profil:', profileError)
-          // Jika insert profil gagal, tetap beri tahu user tapi akun auth sudah ada
         }
       }
 
-      // 3. Auto-Login: Karena konfirmasi email sudah dimatikan di Supabase,
-      // signUp otomatis membuat sesi aktif. Arahkan pengguna langsung ke Beranda (/).
-      alert('Pendaftaran berhasil! Selamat datang di Polinus Preloved.')
+      // 3. Auto-Login: Karena konfirmasi email dimatikan di Supabase,
+      // signUp otomatis membuat sesi aktif. Arahkan pengguna ke Beranda (/).
       navigate('/', { replace: true })
     } catch (err) {
       console.error('Pendaftaran gagal:', err)
       setErrorMessage(
-        err.message || 'Terjadi kesalahan saat mendaftar. Silakan coba lagi.'
+        formatSupabaseError(err, 'Terjadi kesalahan saat mendaftar. Silakan coba lagi.')
       )
     } finally {
       setLoading(false)
