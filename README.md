@@ -15,7 +15,7 @@ Platform marketplace barang bekas layak pakai (*preloved*) khusus lingkungan mah
 ## Ringkasan Fitur per Sprint
 
 ### Sprint 1 — Setup Lingkungan, Database & Autentikasi
-- Konfigurasi repositori GitHub, `.env.example`, `vercel.json` (SPA rewrite), dan kode modular Vite + React.
+- Konfigurasi repositori GitHub, `.env.example`, `netlify.toml` (SPA rewrite), dan kode modular Vite + React.
 - Skema database PostgreSQL & Row Level Security (RLS) di [`supabase/schema.sql`](supabase/schema.sql) untuk tabel `profiles`, `listings`, `saved_listings`, `reports`, serta storage bucket `product_images` (`ON DELETE CASCADE`).
 - Sistem autentikasi lengkap (`Register.jsx`, `Login.jsx`, `AuthContext.jsx`, `ProtectedRoute.jsx`).
 - Navigasi responsif desktop ([`Navbar.jsx`](src/components/Navbar.jsx)) dan bottom navigation mobile ([`BottomNav.jsx`](src/components/BottomNav.jsx)).

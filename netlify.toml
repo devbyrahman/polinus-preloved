@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# Redirect semua rute SPA (React Router) ke index.html agar tidak 404 saat di-refresh
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
