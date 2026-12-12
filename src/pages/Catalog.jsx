@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
-import { RotateCcw, Filter, X } from 'lucide-react'
+import { useState, useEffect, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { RotateCcw, Filter, X, AlertCircle, RefreshCw, ArrowUpDown } from 'lucide-react'
 import ProductCard from '../components/ProductCard'
 import { supabase } from '../lib/supabase'
 import { ALL_CATEGORY, categoryList } from '../data/categories'
+import { formatSupabaseError } from '../lib/validators'
 
 // Opsi filter kategori
 const categories = [ALL_CATEGORY, ...categoryList.map((c) => c.name)]
@@ -34,9 +35,10 @@ const methodOptions = [
 export default function Catalog() {
   const [searchParams, setSearchParams] = useSearchParams()
 
-  // 1. State data katalog real Supabase
+  // 1. State data katalog real Supabase & penanganan error jaringan
   const [allListings, setAllListings] = useState([])
   const [isLoading, setIsLoading] = useState(true)
+  const [fetchError, setFetchError] = useState('')
 
   // 2. Kategori dibaca dari URL query string (?category=...)
   const selectedCategory = searchParams.get('category') || ALL_CATEGORY
@@ -49,39 +51,43 @@ export default function Catalog() {
   const [selectedNego, setSelectedNego] = useState('semua')
   const [selectedMethod, setSelectedMethod] = useState('semua')
 
-  // State untuk form rentang harga
+  // State untuk form rentang harga & pengurutan
   const [inputMin, setInputMin] = useState(minPriceParam)
   const [inputMax, setInputMax] = useState(maxPriceParam)
+  const [priceError, setPriceError] = useState('')
+  const [sortBy, setSortBy] = useState('newest')
 
   // State untuk toggle filter drawer di tampilan layar mobile
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false)
 
-  // Fetch real data dari Supabase
-  useEffect(() => {
-    async function fetchAllListings() {
-      setIsLoading(true)
-      try {
-        const { data, error } = await supabase
-          .from('listings')
-          .select('*')
-          .order('created_at', { ascending: false })
+  // Fetch real data dari Supabase dengan error recovery
+  const fetchAllListings = useCallback(async () => {
+    setIsLoading(true)
+    setFetchError('')
+    try {
+      const { data, error } = await supabase
+        .from('listings')
+        .select('*')
+        .order('created_at', { ascending: false })
 
-        if (error) {
-          console.error('Gagal mengambil data katalog:', error)
-          setAllListings([])
-        } else {
-          setAllListings(data || [])
-        }
-      } catch (err) {
-        console.error('Error fetch all listings:', err)
-        setAllListings([])
-      } finally {
-        setIsLoading(false)
+      if (error) {
+        throw error
       }
+      setAllListings(data || [])
+    } catch (err) {
+      console.error('Error fetch all listings:', err)
+      setAllListings([])
+      setFetchError(
+        formatSupabaseError(err, 'Gagal memuat data katalog dari server. Periksa koneksi Anda.')
+      )
+    } finally {
+      setIsLoading(false)
     }
-
-    fetchAllListings()
   }, [])
+
+  useEffect(() => {
+    fetchAllListings()
+  }, [fetchAllListings])
 
   // Sinkronisasi input harga jika URL searchParams berubah (misal tombol Back browser)
   useEffect(() => {
@@ -114,18 +120,36 @@ export default function Catalog() {
     )
   }
 
-  // Handler apply rentang harga ke URL params
+  // Handler apply rentang harga ke URL params dengan validasi min <= max
   const handleApplyPrice = (e) => {
     e.preventDefault()
+    setPriceError('')
+
+    const minVal = inputMin ? Number(inputMin) : null
+    const maxVal = inputMax ? Number(inputMax) : null
+
+    if (minVal !== null && minVal < 0) {
+      setPriceError('Harga minimum tidak boleh negatif.')
+      return
+    }
+    if (maxVal !== null && maxVal < 0) {
+      setPriceError('Harga maksimum tidak boleh negatif.')
+      return
+    }
+    if (minVal !== null && maxVal !== null && minVal > maxVal) {
+      setPriceError('Harga minimum tidak boleh lebih besar dari harga maksimum.')
+      return
+    }
+
     const next = new URLSearchParams(searchParams)
-    if (inputMin && Number(inputMin) > 0) {
-      next.set('minPrice', inputMin)
+    if (minVal !== null && minVal > 0) {
+      next.set('minPrice', String(minVal))
     } else {
       next.delete('minPrice')
     }
 
-    if (inputMax && Number(inputMax) > 0) {
-      next.set('maxPrice', inputMax)
+    if (maxVal !== null && maxVal > 0) {
+      next.set('maxPrice', String(maxVal))
     } else {
       next.delete('maxPrice')
     }
@@ -139,6 +163,8 @@ export default function Catalog() {
     setSelectedMethod('semua')
     setInputMin('')
     setInputMax('')
+    setPriceError('')
+    setSortBy('newest')
     const next = new URLSearchParams()
     if (search) next.set('search', search) // pertahankan search keyword jika ada
     setSearchParams(next)
@@ -207,6 +233,17 @@ export default function Catalog() {
       matchPrice &&
       matchSearch
     )
+  })
+
+  // Urutkan hasil filter sesuai pilihan pengguna
+  const sortedListings = [...filteredListings].sort((a, b) => {
+    if (sortBy === 'price_asc') {
+      return (Number(a.price) || 0) - (Number(b.price) || 0)
+    }
+    if (sortBy === 'price_desc') {
+      return (Number(b.price) || 0) - (Number(a.price) || 0)
+    }
+    return new Date(b.created_at || 0) - new Date(a.created_at || 0)
   })
 
   // Cek apakah ada filter non-default yang sedang aktif
@@ -365,7 +402,10 @@ export default function Catalog() {
               step="1000"
               placeholder="Harga Minimum"
               value={inputMin}
-              onChange={(e) => setInputMin(e.target.value)}
+              onChange={(e) => {
+                setInputMin(e.target.value)
+                if (priceError) setPriceError('')
+              }}
               className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-900 focus:outline-none"
             />
           </div>
@@ -378,10 +418,17 @@ export default function Catalog() {
               step="1000"
               placeholder="Harga Maksimum"
               value={inputMax}
-              onChange={(e) => setInputMax(e.target.value)}
+              onChange={(e) => {
+                setInputMax(e.target.value)
+                if (priceError) setPriceError('')
+              }}
               className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-900 focus:outline-none"
             />
           </div>
+
+          {priceError && (
+            <p className="text-[11px] font-medium text-red-600">{priceError}</p>
+          )}
 
           <div className="mt-1 flex gap-2">
             <button
@@ -396,6 +443,7 @@ export default function Catalog() {
                 onClick={() => {
                   setInputMin('')
                   setInputMax('')
+                  setPriceError('')
                   const next = new URLSearchParams(searchParams)
                   next.delete('minPrice')
                   next.delete('maxPrice')
@@ -432,30 +480,63 @@ export default function Catalog() {
             <div>
               <h1 className="text-xl font-bold text-slate-900">{catalogTitle}</h1>
               <p className="mt-1 text-sm text-slate-500">
-                Menampilkan {filteredListings.length} barang
+                Menampilkan {sortedListings.length} barang
               </p>
             </div>
 
-            {/* Tombol Buka Filter di Mobile */}
-            <button
-              type="button"
-              onClick={() => setMobileFilterOpen(true)}
-              className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 md:hidden"
-            >
-              <Filter className="h-3.5 w-3.5 text-blue-900" />
-              Filter {hasActiveFilters ? '(Aktif)' : ''}
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Pilihan Urutan Katalog */}
+              <div className="relative flex items-center">
+                <ArrowUpDown className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+                <select
+                  aria-label="Urutkan barang"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs font-medium text-slate-700 shadow-xs focus:border-blue-900 focus:outline-none"
+                >
+                  <option value="newest">Terbaru</option>
+                  <option value="price_asc">Harga Terendah</option>
+                  <option value="price_desc">Harga Tertinggi</option>
+                </select>
+              </div>
+
+              {/* Tombol Buka Filter di Mobile */}
+              <button
+                type="button"
+                onClick={() => setMobileFilterOpen(true)}
+                className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 md:hidden"
+              >
+                <Filter className="h-3.5 w-3.5 text-blue-900" />
+                Filter {hasActiveFilters ? '(Aktif)' : ''}
+              </button>
+            </div>
           </div>
 
           {/* Grid Barang Hasil Filter */}
-          {isLoading ? (
+          {fetchError ? (
+            <div className="mt-8 rounded-xl border border-red-200 bg-red-50 p-6 text-center">
+              <AlertCircle className="mx-auto h-7 w-7 text-red-500" />
+              <p className="mt-2 text-sm font-semibold text-slate-900">
+                Gagal Memuat Data Katalog
+              </p>
+              <p className="mt-1 text-xs text-red-700">{fetchError}</p>
+              <button
+                type="button"
+                onClick={fetchAllListings}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Coba Lagi
+              </button>
+            </div>
+          ) : isLoading ? (
             <div className="flex flex-col items-center justify-center py-24 gap-3">
               <div className="h-8 w-8 animate-spin rounded-full border-3 border-blue-900 border-t-transparent" />
               <p className="text-sm font-medium text-slate-500">Memuat data katalog...</p>
             </div>
-          ) : filteredListings.length > 0 ? (
+          ) : sortedListings.length > 0 ? (
             <div className="mt-6 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
-              {filteredListings.map((item) => (
+              {sortedListings.map((item) => (
                 <ProductCard key={item.id} product={item} />
               ))}
             </div>

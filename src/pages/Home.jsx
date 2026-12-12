@@ -1,13 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
-import { BarChart3, ArrowRight } from 'lucide-react'
+import { BarChart3, ArrowRight, AlertCircle, RefreshCw } from 'lucide-react'
 import ListingSection from '../components/ListingSection'
 import { supabase } from '../lib/supabase'
 import { categoryList } from '../data/categories'
+import { formatSupabaseError } from '../lib/validators'
 
 export default function Home() {
   const [listings, setListings] = useState([])
   const [isLoading, setIsLoading] = useState(true)
+  const [fetchError, setFetchError] = useState('')
 
   // State statistik real-time & distribusi kategori dari Supabase
   const [stats, setStats] = useState({
@@ -22,67 +24,69 @@ export default function Home() {
     FETCH REAL DATA & REAL STATS DARI SUPABASE
     ========================================================================
   */
-  useEffect(() => {
-    async function fetchHomeData() {
-      setIsLoading(true)
-      try {
-        // Ambil 6 barang terbaru, jumlah pendaftar, dan distribusi kategori secara paralel
-        const [newestRes, usersRes, allCategoriesRes] = await Promise.all([
-          supabase
-            .from('listings')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(6),
-          supabase.from('profiles').select('*', { count: 'exact', head: true }),
-          supabase.from('listings').select('category'),
-        ])
+  const fetchHomeData = useCallback(async () => {
+    setIsLoading(true)
+    setFetchError('')
+    try {
+      // Ambil 6 barang terbaru, jumlah pendaftar, dan distribusi kategori secara paralel
+      const [newestRes, usersRes, allCategoriesRes] = await Promise.all([
+        supabase
+          .from('listings')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(6),
+        supabase.from('profiles').select('*', { count: 'exact', head: true }),
+        supabase.from('listings').select('category'),
+      ])
 
-        if (newestRes.error) {
-          console.error('Gagal mengambil koleksi terbaru:', newestRes.error)
-          setListings([])
-        } else {
-          setListings(newestRes.data || [])
-        }
-
-        const categoryRows = allCategoriesRes.data || []
-        const totalListings = categoryRows.length
-
-        // Agregasi jumlah barang per kategori untuk visualisasi data
-        const countMap = categoryRows.reduce((acc, row) => {
-          const catName = row.category || 'Kategori Lainnya'
-          acc[catName] = (acc[catName] || 0) + 1
-          return acc
-        }, {})
-
-        const formattedCategories = Object.entries(countMap)
-          .map(([name, count]) => {
-            const matchedMeta = categoryList.find((c) => c.name === name)
-            return {
-              name,
-              count,
-              percent: totalListings > 0 ? Math.round((count / totalListings) * 100) : 0,
-              icon: matchedMeta?.icon || BarChart3,
-            }
-          })
-          .sort((a, b) => b.count - a.count)
-
-        setStats({
-          userCount: usersRes.count ?? 0,
-          listingCount: totalListings,
-          categoryStats: formattedCategories,
-          isLoading: false,
-        })
-      } catch (err) {
-        console.error('Error saat fetch data beranda:', err)
-        setListings([])
-        setStats((prev) => ({ ...prev, isLoading: false }))
-      } finally {
-        setIsLoading(false)
+      if (newestRes.error) {
+        throw newestRes.error
       }
-    }
+      setListings(newestRes.data || [])
 
-    fetchHomeData()
+      const categoryRows = allCategoriesRes.data || []
+      const totalListings = categoryRows.length
+
+      // Agregasi jumlah barang per kategori untuk visualisasi data
+      const countMap = categoryRows.reduce((acc, row) => {
+        const catName = row.category || 'Kategori Lainnya'
+        acc[catName] = (acc[catName] || 0) + 1
+        return acc
+      }, {})
+
+      const formattedCategories = Object.entries(countMap)
+        .map(([name, count]) => {
+          const matchedMeta = categoryList.find((c) => c.name === name)
+          return {
+            name,
+            count,
+            percent: totalListings > 0 ? Math.round((count / totalListings) * 100) : 0,
+            icon: matchedMeta?.icon || BarChart3,
+          }
+        })
+        .sort((a, b) => b.count - a.count)
+
+      setStats({
+        userCount: usersRes.count ?? 0,
+        listingCount: totalListings,
+        categoryStats: formattedCategories,
+        isLoading: false,
+      })
+    } catch (err) {
+      console.error('Error saat fetch data beranda:', err)
+      setListings([])
+      setFetchError(
+        formatSupabaseError(err, 'Gagal terhubung ke server Supabase. Periksa koneksi internet Anda.')
+      )
+      setStats((prev) => ({ ...prev, isLoading: false }))
+    } finally {
+      setIsLoading(false)
+    }
   }, [])
+
+  useEffect(() => {
+    fetchHomeData()
+  }, [fetchHomeData])
 
   return (
     <>
@@ -158,7 +162,23 @@ export default function Home() {
       {/* ===== SECTION KATALOG REAL SUPABASE ===== */}
       <div className="bg-slate-50 min-h-[40vh]">
         <div className="mx-auto max-w-7xl px-4 py-6">
-          {isLoading ? (
+          {fetchError ? (
+            <div className="my-10 rounded-xl border border-red-200 bg-red-50 p-6 text-center">
+              <AlertCircle className="mx-auto h-7 w-7 text-red-500" />
+              <h3 className="mt-2 text-sm font-bold text-slate-900">
+                Tidak Dapat Memuat Barang Terbaru
+              </h3>
+              <p className="mt-1 text-xs text-red-700">{fetchError}</p>
+              <button
+                type="button"
+                onClick={fetchHomeData}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Coba Muat Ulang
+              </button>
+            </div>
+          ) : isLoading ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
               <div className="h-8 w-8 animate-spin rounded-full border-3 border-blue-900 border-t-transparent" />
               <p className="text-sm font-medium text-slate-500">Memuat data barang...</p>
