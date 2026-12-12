@@ -15,6 +15,7 @@ import {
   Heart,
   AlertCircle,
   BarChart3,
+  Flag,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { supabase, deleteStorageFiles } from '../lib/supabase'
@@ -34,6 +35,36 @@ const formatRupiah = (value) =>
 const FALLBACK_PROFILE_IMG =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Crect width='600' height='600' fill='%23f1f5f9'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='20' font-weight='600' fill='%2394a3b8'%3EPolinus Preloved%3C/text%3E%3C/svg%3E"
 
+const REPORT_STATUS_META = {
+  pending: {
+    label: 'Menunggu Tinjauan',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-700',
+  },
+  reviewed: {
+    label: 'Sedang Ditinjau',
+    badgeClass: 'border-blue-200 bg-blue-50 text-blue-700',
+  },
+  resolved: {
+    label: 'Selesai Ditindaklanjuti',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  },
+}
+
+function formatReportDate(isoDate) {
+  if (!isoDate) return '-'
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(isoDate))
+  } catch {
+    return '-'
+  }
+}
+
 export default function Profile() {
   const { user, profile, logout, refreshProfile } = useAuth()
 
@@ -47,6 +78,11 @@ export default function Profile() {
   // State daftar barang yang disimpan (Wishlist)
   const [savedListings, setSavedListings] = useState([])
   const [isLoadingSaved, setIsLoadingSaved] = useState(true)
+
+  // State riwayat laporan iklan yang pernah dikirim pengguna (Logbook 4)
+  const [myReports, setMyReports] = useState([])
+  const [isLoadingReports, setIsLoadingReports] = useState(true)
+  const [reportsError, setReportsError] = useState('')
 
   // State modal / form edit profil
   const [isEditingProfile, setIsEditingProfile] = useState(false)
@@ -141,6 +177,41 @@ export default function Profile() {
     }
 
     fetchSavedListings()
+  }, [user])
+
+  /*
+    ========================================================================
+    FETCH RIWAYAT LAPORAN IKLAN MILIK PENGGUNA
+    ========================================================================
+  */
+  useEffect(() => {
+    async function fetchMyReports() {
+      if (!user) return
+      setIsLoadingReports(true)
+      setReportsError('')
+      try {
+        const { data, error } = await supabase
+          .from('reports')
+          .select('id, listing_id, reason, details, status, created_at, listings(id, title, price, category)')
+          .eq('reporter_id', user.id)
+          .order('created_at', { ascending: false })
+
+        if (error) {
+          throw error
+        }
+        setMyReports(data || [])
+      } catch (err) {
+        console.error('Error saat fetch riwayat laporan:', err)
+        setMyReports([])
+        setReportsError(
+          formatSupabaseError(err, 'Gagal memuat riwayat laporan Anda.')
+        )
+      } finally {
+        setIsLoadingReports(false)
+      }
+    }
+
+    fetchMyReports()
   }, [user])
 
   // Handler Hapus Iklan Milik Sendiri (sekaligus menghapus file gambar di Supabase Storage)
@@ -538,13 +609,13 @@ export default function Profile() {
           </div>
         )}
 
-        {/* TAB NAVIGATION: DAGANGAN SAYA & BARANG DISIMPAN */}
+        {/* TAB NAVIGATION: DAGANGAN SAYA, BARANG DISIMPAN, & RIWAYAT LAPORAN */}
         <div className="mt-8">
-          <div className="flex border-b border-slate-200 bg-white rounded-t-xl px-2">
+          <div className="flex overflow-x-auto border-b border-slate-200 bg-white rounded-t-xl px-2">
             <button
               type="button"
               onClick={() => setActiveTab('my_listings')}
-              className={`flex items-center gap-2 border-b-2 py-3.5 px-4 text-xs sm:text-sm font-semibold transition-colors ${
+              className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 py-3.5 px-4 text-xs sm:text-sm font-semibold transition-colors ${
                 activeTab === 'my_listings'
                   ? 'border-blue-900 text-blue-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -566,7 +637,7 @@ export default function Profile() {
             <button
               type="button"
               onClick={() => setActiveTab('saved_listings')}
-              className={`flex items-center gap-2 border-b-2 py-3.5 px-4 text-xs sm:text-sm font-semibold transition-colors ${
+              className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 py-3.5 px-4 text-xs sm:text-sm font-semibold transition-colors ${
                 activeTab === 'saved_listings'
                   ? 'border-rose-500 text-rose-600'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -586,6 +657,28 @@ export default function Profile() {
                 }`}
               >
                 {savedListings.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('my_reports')}
+              className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 py-3.5 px-4 text-xs sm:text-sm font-semibold transition-colors ${
+                activeTab === 'my_reports'
+                  ? 'border-amber-600 text-amber-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Flag className="h-4 w-4" />
+              <span>Riwayat Laporan</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                  activeTab === 'my_reports'
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {myReports.length}
               </span>
             </button>
           </div>
@@ -843,6 +936,100 @@ export default function Profile() {
                   >
                     Jelajahi Katalog Sekarang
                   </Link>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* KONTEN TAB 3: RIWAYAT LAPORAN IKLAN */}
+          {activeTab === 'my_reports' && (
+            <div className="rounded-b-xl border-x border-b border-slate-200 bg-white p-5 md:p-6 shadow-xs">
+              <div className="flex items-center justify-between pb-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Riwayat Laporan Iklan Anda
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Pantau status pelaporan iklan bermasalah yang pernah Anda kirim ke sistem.
+                  </p>
+                </div>
+              </div>
+
+              {reportsError ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+                  <span>{reportsError}</span>
+                </div>
+              ) : isLoadingReports ? (
+                <div className="flex flex-col items-center justify-center py-16 gap-2">
+                  <div className="h-7 w-7 animate-spin rounded-full border-2 border-amber-600 border-t-transparent" />
+                  <p className="text-xs font-medium text-slate-500">
+                    Memuat riwayat laporan Anda...
+                  </p>
+                </div>
+              ) : myReports.length > 0 ? (
+                <div className="space-y-3">
+                  {myReports.map((report) => {
+                    const statusInfo =
+                      REPORT_STATUS_META[report.status] || REPORT_STATUS_META.pending
+                    const targetListing = Array.isArray(report.listings)
+                      ? report.listings[0]
+                      : report.listings
+
+                    return (
+                      <div
+                        key={report.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4 sm:flex-row sm:items-center"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusInfo.badgeClass}`}
+                            >
+                              {statusInfo.label}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {formatReportDate(report.created_at)}
+                            </span>
+                          </div>
+
+                          <p className="text-sm font-bold text-slate-900">
+                            {targetListing?.title || 'Iklan telah dihapus'}
+                          </p>
+                          <p className="text-xs font-medium text-slate-700">
+                            Alasan: <span className="text-red-600">{report.reason}</span>
+                          </p>
+                          {report.details && (
+                            <p className="text-xs text-slate-500">
+                              Catatan: "{report.details}"
+                            </p>
+                          )}
+                        </div>
+
+                        {targetListing?.id && (
+                          <Link
+                            to={`/listing/${targetListing.id}`}
+                            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-50 transition-colors"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Lihat Iklan
+                          </Link>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+                    <Flag className="h-6 w-6" />
+                  </div>
+                  <h3 className="mt-3 text-sm font-bold text-slate-900">
+                    Belum Ada Laporan yang Dikirim
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Jika menemukan iklan yang mencurigakan atau melanggar aturan kampus, gunakan tombol "Laporkan" pada halaman detail barang.
+                  </p>
                 </div>
               )}
             </div>
