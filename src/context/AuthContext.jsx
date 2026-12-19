@@ -121,7 +121,7 @@ export function AuthProvider({ children }) {
     isLoggedIn: Boolean(session),
     loading,
     logout,
-    refreshProfile: () => user && fetchProfile(user.id),
+    refreshProfile: () => user && fetchProfile(user.id, user),
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

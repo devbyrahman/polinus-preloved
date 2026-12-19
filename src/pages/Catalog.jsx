@@ -1,22 +1,15 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { RotateCcw, Filter, X, AlertCircle, RefreshCw, ArrowUpDown } from 'lucide-react'
 import ProductCard from '../components/ProductCard'
 import { supabase } from '../lib/supabase'
 import { ALL_CATEGORY, categoryList } from '../data/categories'
 import { formatSupabaseError } from '../lib/validators'
+import { CONDITION_OPTIONS } from '../lib/formatters'
+import { filterAndSortListings } from '../lib/listings'
 
 // Opsi filter kategori
 const categories = [ALL_CATEGORY, ...categoryList.map((c) => c.name)]
-
-// Opsi filter kondisi/status barang
-const conditionOptions = [
-  '100% Baru',
-  'Mulus (Like New)',
-  'Masih Bagus',
-  'Layak Pakai',
-  'Sering Dipakai',
-]
 
 // Opsi filter negosiasi
 const negoOptions = [
@@ -102,6 +95,16 @@ export default function Catalog() {
     }
   }, [searchParams])
 
+  // Tutup drawer filter mobile saat tombol Escape ditekan
+  useEffect(() => {
+    if (!mobileFilterOpen) return
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setMobileFilterOpen(false)
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [mobileFilterOpen])
+
   // Helper ganti kategori di URL params
   const handleCategoryChange = (cat) => {
     const next = new URLSearchParams(searchParams)
@@ -111,6 +114,7 @@ export default function Catalog() {
       next.set('category', cat)
     }
     setSearchParams(next)
+    setMobileFilterOpen(false)
   }
 
   // Toggle checkbox kondisi (multiple selection)
@@ -154,6 +158,7 @@ export default function Catalog() {
       next.delete('maxPrice')
     }
     setSearchParams(next)
+    setMobileFilterOpen(false)
   }
 
   // Reset semua filter kembali ke kondisi default
@@ -168,90 +173,42 @@ export default function Catalog() {
     const next = new URLSearchParams()
     if (search) next.set('search', search) // pertahankan search keyword jika ada
     setSearchParams(next)
+    setMobileFilterOpen(false)
   }
 
-  /*
-    ========================================================================
-    LOGIKA MULTI-FILTER KUMULATIF (AND LOGIC)
-    ========================================================================
-    Sebuah item hanya akan ditampilkan jika memenuhi SEMUA kriteria filter yang aktif:
-    1. Kategori: sama dengan kategori terpilih ATAU bernilai 'Semua'.
-    2. Status Barang: jika ada kondisi yang dicentang, item.condition harus
-       termasuk dalam daftar `selectedConditions`. Jika kosong, loloskan semua.
-    3. Opsi Tawar:
-       - 'semua' -> lolos
-       - 'nego'  -> item.isNegotiable harus true
-       - 'pas'   -> item.isNegotiable harus false
-    4. Metode Transaksi:
-       - 'semua' -> lolos
-       - 'cod'   -> item.isCod harus true
-       - 'kirim' -> item.isCod harus false
-    5. Rentang Harga:
-       - minPrice <= item.price <= maxPrice
-    6. Search:
-       - judul mengandung kata kunci pencarian.
-  */
-  const minPriceNum = minPriceParam ? Number(minPriceParam) : 0
-  const maxPriceNum = maxPriceParam ? Number(maxPriceParam) : Infinity
+  // Penyaringan multi-kriteria & pengurutan menggunakan helper murni teruji
+  const sortedListings = useMemo(
+    () =>
+      filterAndSortListings(allListings, {
+        category: selectedCategory,
+        conditions: selectedConditions,
+        nego: selectedNego,
+        method: selectedMethod,
+        minPrice: minPriceParam,
+        maxPrice: maxPriceParam,
+        search,
+        sortBy,
+      }),
+    [
+      allListings,
+      selectedCategory,
+      selectedConditions,
+      selectedNego,
+      selectedMethod,
+      minPriceParam,
+      maxPriceParam,
+      search,
+      sortBy,
+    ]
+  )
 
-  const filteredListings = allListings.filter((item) => {
-    // 1. Kategori
-    const matchCategory =
-      selectedCategory === ALL_CATEGORY || item.category === selectedCategory
-
-    // 2. Status Barang
-    const matchCondition =
-      selectedConditions.length === 0 || selectedConditions.includes(item.condition)
-
-    // 3. Opsi Tawar (DB: is_negotiable)
-    const isNegotiable = item.is_negotiable ?? item.isNegotiable
-    const matchNego =
-      selectedNego === 'semua' ||
-      (selectedNego === 'nego' && isNegotiable) ||
-      (selectedNego === 'pas' && !isNegotiable)
-
-    // 4. Metode Transaksi (DB: is_cod)
-    const isCod = item.is_cod ?? item.isCod ?? (item.cod_preference === 'COD')
-    const matchMethod =
-      selectedMethod === 'semua' ||
-      (selectedMethod === 'cod' && isCod) ||
-      (selectedMethod === 'kirim' && !isCod)
-
-    // 5. Rentang Harga
-    const price = Number(item.price) || 0
-    const matchPrice = price >= minPriceNum && price <= maxPriceNum
-
-    // 6. Pencarian Teks
-    const matchSearch =
-      !search || item.title.toLowerCase().includes(search.toLowerCase())
-
-    return (
-      matchCategory &&
-      matchCondition &&
-      matchNego &&
-      matchMethod &&
-      matchPrice &&
-      matchSearch
-    )
-  })
-
-  // Urutkan hasil filter sesuai pilihan pengguna
-  const sortedListings = [...filteredListings].sort((a, b) => {
-    if (sortBy === 'price_asc') {
-      return (Number(a.price) || 0) - (Number(b.price) || 0)
-    }
-    if (sortBy === 'price_desc') {
-      return (Number(b.price) || 0) - (Number(a.price) || 0)
-    }
-    return new Date(b.created_at || 0) - new Date(a.created_at || 0)
-  })
-
-  // Cek apakah ada filter non-default yang sedang aktif
+  // Cek apakah ada filter atau urutan non-default yang sedang aktif
   const hasActiveFilters =
     selectedCategory !== ALL_CATEGORY ||
     selectedConditions.length > 0 ||
     selectedNego !== 'semua' ||
     selectedMethod !== 'semua' ||
+    sortBy !== 'newest' ||
     Boolean(minPriceParam) ||
     Boolean(maxPriceParam)
 
@@ -262,8 +219,9 @@ export default function Catalog() {
       ? 'Semua Barang'
       : selectedCategory
 
-  // Komponen Konten Sidebar Filter
-  const FilterSidebarContent = () => (
+  // Konten Sidebar Filter dirender sebagai JSX (bukan komponen inline)
+  // agar input harga tidak kehilangan fokus/unmount saat pengguna mengetik.
+  const filterSidebarContent = (
     <div className="flex flex-col gap-6 text-sm">
       {/* Header Sidebar & Reset Button */}
       <div className="flex items-center justify-between pb-2 border-b border-slate-200">
@@ -318,7 +276,7 @@ export default function Catalog() {
           Status Barang
         </h3>
         <div className="flex flex-col gap-2">
-          {conditionOptions.map((cond) => {
+          {CONDITION_OPTIONS.map((cond) => {
             const checked = selectedConditions.includes(cond)
             return (
               <label
@@ -470,7 +428,7 @@ export default function Catalog() {
           - Disembunyikan pada layar mobile (`hidden md:block`).
         */}
         <aside className="hidden w-64 shrink-0 border-r border-slate-200 pr-5 md:block">
-          <FilterSidebarContent />
+          {filterSidebarContent}
         </aside>
 
         {/* AREA KONTEN UTAMA */}
@@ -581,14 +539,14 @@ export default function Catalog() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <FilterSidebarContent />
+            {filterSidebarContent}
             <div className="mt-6 border-t border-slate-200 pt-4">
               <button
                 type="button"
                 onClick={() => setMobileFilterOpen(false)}
                 className="w-full rounded-md bg-blue-900 py-2.5 text-center text-xs font-semibold text-white"
               >
-                Tampilkan ({filteredListings.length} Barang)
+                Tampilkan ({sortedListings.length} Barang)
               </button>
             </div>
           </div>

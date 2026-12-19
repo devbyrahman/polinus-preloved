@@ -3,13 +3,14 @@ import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { ArrowLeft, LogIn, AlertCircle } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { validateEmail, formatSupabaseError } from '../lib/validators'
+import { buildSafeRedirectPath } from '../lib/listings'
 
 export default function Login() {
   const navigate = useNavigate()
   const location = useLocation()
 
-  // Ambil lokasi asal jika user dilempar dari ProtectedRoute, default ke /
-  const from = location.state?.from?.pathname || '/'
+  // Ambil lokasi asal secara aman (pertahankan query string, cegah open redirect)
+  const from = buildSafeRedirectPath(location.state?.from)
 
   /*
     ========================================================================

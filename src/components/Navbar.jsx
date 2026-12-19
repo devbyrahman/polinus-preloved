@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { ChevronDown, Search, Menu, X, PlusCircle, LogOut, User } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ChevronDown, Search, Menu, X, PlusCircle, LogOut } from 'lucide-react'
 import { ALL_CATEGORY, allCategoryItem, categoryList } from '../data/categories'
 import { useAuth } from '../context/AuthContext'
 
 export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false) // menu hamburger (mobile)
   const [isOpen, setIsOpen] = useState(false) // dropdown kategori
-  const [query, setQuery] = useState('')
-  const dropdownRef = useRef(null)
+  const desktopDropdownRef = useRef(null)
+  const mobileDropdownRef = useRef(null)
   const navigate = useNavigate()
+  const location = useLocation()
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('search') || '')
 
   // Konsumsi state dan aksi autentikasi dari AuthContext (Supabase Auth)
   const { isLoggedIn, user, profile, logout } = useAuth()
@@ -20,17 +22,38 @@ export default function Navbar() {
     user?.email?.split('@')[0] ||
     'Mahasiswa'
 
-  const closeMenu = () => setMenuOpen(false)
+  const closeMenu = () => {
+    setMenuOpen(false)
+    setIsOpen(false)
+  }
 
-  // Tutup dropdown saat user klik di luar area dropdown
+  // Sinkronkan input pencarian dengan query string URL (?search=...)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    setQuery(params.get('search') || '')
+  }, [location.search])
+
+  // Tutup dropdown/drawer saat klik di luar area dropdown atau menekan Escape
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+      const clickedDesktop = desktopDropdownRef.current?.contains(e.target)
+      const clickedMobile = mobileDropdownRef.current?.contains(e.target)
+      if (!clickedDesktop && !clickedMobile) {
         setIsOpen(false)
       }
     }
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsOpen(false)
+        setMenuOpen(false)
+      }
+    }
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
   }, [])
 
   const handleSelectCategory = (name) => {
@@ -52,8 +75,8 @@ export default function Navbar() {
     navigate('/')
   }
 
-  const CategoryDropdown = (
-    <div className="relative" ref={dropdownRef}>
+  const renderCategoryDropdown = (ref) => (
+    <div className="relative" ref={ref}>
       <button
         type="button"
         onClick={() => setIsOpen((open) => !open)}
@@ -109,7 +132,7 @@ export default function Navbar() {
         </Link>
 
         {/* Dropdown Kategori & Kotak Pencarian di Desktop */}
-        <div className="hidden md:block">{CategoryDropdown}</div>
+        <div className="hidden md:block">{renderCategoryDropdown(desktopDropdownRef)}</div>
         <div className="hidden max-w-xl flex-1 md:block">{SearchBox}</div>
 
         {/* AREA AUTENTIKASI KANAN (DESKTOP) */}
@@ -207,9 +230,9 @@ export default function Navbar() {
 
       {/* PANEL MENU MOBILE DRAWER */}
       {menuOpen && (
-        <div className="flex flex-col gap-3 border-t border-slate-200 p-4 md:hidden bg-white shadow-lg animate-in slide-in-from-top-2 duration-200">
+        <div className="flex flex-col gap-3 border-t border-slate-200 p-4 md:hidden bg-white shadow-lg">
           {SearchBox}
-          {CategoryDropdown}
+          {renderCategoryDropdown(mobileDropdownRef)}
 
           {isLoggedIn ? (
             <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
@@ -231,16 +254,6 @@ export default function Navbar() {
                     </span>
                   </div>
                 </div>
-              </Link>
-
-              {/* Menu Profil Saya Eksplisit */}
-              <Link
-                to="/profile"
-                onClick={closeMenu}
-                className="flex items-center justify-center gap-2 rounded-lg border border-blue-900 bg-white py-2.5 text-xs font-semibold text-blue-900 hover:bg-blue-50"
-              >
-                <User className="h-4 w-4" />
-                Halaman Profil Penjual
               </Link>
 
               {/* Tombol Jual Barang */}
