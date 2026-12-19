@@ -38,11 +38,16 @@ test('validateFullName, validateEmail, dan validatePassword memvalidasi panjang 
   assert.equal(validatePassword('rahasia123').valid, true)
 })
 
-test('validateImageFiles menolak file non-gambar dan file di atas 15 MB', () => {
+test('validateImageFiles menolak file non-gambar, null, dan file di atas 15 MB', () => {
   assert.equal(
     validateImageFiles([{ name: 'foto.webp', type: 'image/webp', size: 120 * 1024 }]).valid,
     true
   )
+  assert.equal(
+    validateImageFiles([{ name: 'kamera.HEIC', type: '', size: 200 * 1024 }]).valid,
+    true
+  )
+  assert.equal(validateImageFiles([null]).valid, false)
   assert.equal(
     validateImageFiles([{ name: 'dokumen.pdf', type: 'application/pdf', size: 5000 }]).valid,
     false
@@ -53,13 +58,14 @@ test('validateImageFiles menolak file non-gambar dan file di atas 15 MB', () => 
   )
 })
 
-test('validateListingForm memvalidasi batas foto, judul, harga, dan deskripsi', () => {
+test('validateListingForm memvalidasi batas foto, judul, harga, kondisi, dan gabungan deskripsi + COD', () => {
   const validForm = {
     title: 'Kipas Angin Miyako',
     category: 'Barang Elektronik',
     condition: 'Masih Bagus',
     price: '75000',
     description: 'Dipakai 1 semester, kondisi normal dan dingin.',
+    isCod: true,
     codLocation: 'Kantin Kampus Polinus',
   }
 
@@ -67,8 +73,24 @@ test('validateListingForm memvalidasi batas foto, judul, harga, dan deskripsi', 
   assert.equal(validateListingForm(validForm, 0).valid, false)
   assert.equal(validateListingForm(validForm, 6).valid, false)
   assert.equal(validateListingForm({ ...validForm, title: 'Meja' }, 1).valid, false)
+  assert.equal(validateListingForm({ ...validForm, condition: 'Rusak Berat' }, 1).valid, false)
   assert.equal(validateListingForm({ ...validForm, price: '500' }, 1).valid, false)
+  assert.equal(validateListingForm({ ...validForm, price: '200000000' }, 1).valid, false)
   assert.equal(validateListingForm({ ...validForm, description: 'pendek' }, 1).valid, false)
+  assert.equal(
+    validateListingForm(
+      { ...validForm, description: 'a'.repeat(1995), isCod: true, codLocation: 'Depan Perpustakaan' },
+      1
+    ).valid,
+    false
+  )
+  assert.equal(
+    validateListingForm(
+      { ...validForm, description: 'a'.repeat(1995), isCod: false, codLocation: 'Depan Perpustakaan' },
+      1
+    ).valid,
+    true
+  )
 })
 
 test('validateReportForm mewajibkan keterangan minimal 10 karakter untuk alasan Lainnya', () => {
