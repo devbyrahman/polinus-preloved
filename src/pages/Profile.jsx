@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Phone,
@@ -25,15 +25,14 @@ import {
   formatSupabaseError,
 } from '../lib/validators'
 
-const formatRupiah = (value) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(value || 0)
+import {
+  formatRupiah,
+  FALLBACK_SQUARE_IMAGE,
+  formatIndonesianDateTime,
+} from '../lib/formatters'
+import { buildCategoryStats } from '../lib/listings'
 
-const FALLBACK_PROFILE_IMG =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Crect width='600' height='600' fill='%23f1f5f9'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='20' font-weight='600' fill='%2394a3b8'%3EPolinus Preloved%3C/text%3E%3C/svg%3E"
+const FALLBACK_PROFILE_IMG = FALLBACK_SQUARE_IMAGE
 
 const REPORT_STATUS_META = {
   pending: {
@@ -50,20 +49,7 @@ const REPORT_STATUS_META = {
   },
 }
 
-function formatReportDate(isoDate) {
-  if (!isoDate) return '-'
-  try {
-    return new Intl.DateTimeFormat('id-ID', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(isoDate))
-  } catch {
-    return '-'
-  }
-}
+const formatReportDate = formatIndonesianDateTime
 
 export default function Profile() {
   const { user, profile, logout, refreshProfile } = useAuth()
@@ -74,10 +60,12 @@ export default function Profile() {
   // State daftar iklan milik mahasiswa yang sedang login
   const [myListings, setMyListings] = useState([])
   const [isLoadingListings, setIsLoadingListings] = useState(true)
+  const [listingsError, setListingsError] = useState('')
 
   // State daftar barang yang disimpan (Wishlist)
   const [savedListings, setSavedListings] = useState([])
   const [isLoadingSaved, setIsLoadingSaved] = useState(true)
+  const [savedError, setSavedError] = useState('')
 
   // State riwayat laporan iklan yang pernah dikirim pengguna (Logbook 4)
   const [myReports, setMyReports] = useState([])
@@ -94,6 +82,13 @@ export default function Profile() {
   const [profileSuccessMsg, setProfileSuccessMsg] = useState('')
   const [profileErrorMsg, setProfileErrorMsg] = useState('')
   const [actionFeedback, setActionFeedback] = useState(null)
+  const profileTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (profileTimerRef.current) clearTimeout(profileTimerRef.current)
+    }
+  }, [])
 
   // Inisialisasi form edit profil saat data profil dimuat
   useEffect(() => {
@@ -111,9 +106,11 @@ export default function Profile() {
     ========================================================================
   */
   useEffect(() => {
+    let cancelled = false
     async function fetchUserListings() {
-      if (!user) return
+      if (!user?.id) return
       setIsLoadingListings(true)
+      setListingsError('')
       try {
         const { data, error } = await supabase
           .from('listings')
@@ -121,22 +118,28 @@ export default function Profile() {
           .eq('seller_id', user.id)
           .order('created_at', { ascending: false })
 
+        if (cancelled) return
         if (error) {
-          console.error('Gagal mengambil barang milik user:', error)
-          setMyListings([])
-        } else {
-          setMyListings(data || [])
+          throw error
         }
+        setMyListings(data || [])
       } catch (err) {
+        if (cancelled) return
         console.error('Error saat fetch listings user:', err)
         setMyListings([])
+        setListingsError(
+          formatSupabaseError(err, 'Gagal memuat daftar barang dagangan Anda.')
+        )
       } finally {
-        setIsLoadingListings(false)
+        if (!cancelled) setIsLoadingListings(false)
       }
     }
 
     fetchUserListings()
-  }, [user])
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
   /*
     ========================================================================
@@ -144,9 +147,11 @@ export default function Profile() {
     ========================================================================
   */
   useEffect(() => {
+    let cancelled = false
     async function fetchSavedListings() {
-      if (!user) return
+      if (!user?.id) return
       setIsLoadingSaved(true)
+      setSavedError('')
       try {
         const { data, error } = await supabase
           .from('saved_listings')
@@ -154,30 +159,36 @@ export default function Profile() {
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
 
+        if (cancelled) return
         if (error) {
-          console.error('Gagal mengambil barang disimpan:', error)
-          setSavedListings([])
-        } else {
-          // Filter out null listings (jika barang asli sudah terhapus)
-          const validSaved = (data || [])
-            .filter((item) => item.listings !== null)
-            .map((item) => ({
-              savedRelationId: item.id,
-              savedAt: item.created_at,
-              ...item.listings,
-            }))
-          setSavedListings(validSaved)
+          throw error
         }
+        // Filter out null listings (jika barang asli sudah terhapus)
+        const validSaved = (data || [])
+          .filter((item) => item.listings !== null)
+          .map((item) => ({
+            savedRelationId: item.id,
+            savedAt: item.created_at,
+            ...item.listings,
+          }))
+        setSavedListings(validSaved)
       } catch (err) {
+        if (cancelled) return
         console.error('Error saat fetch saved listings:', err)
         setSavedListings([])
+        setSavedError(
+          formatSupabaseError(err, 'Gagal memuat daftar barang yang Anda simpan.')
+        )
       } finally {
-        setIsLoadingSaved(false)
+        if (!cancelled) setIsLoadingSaved(false)
       }
     }
 
     fetchSavedListings()
-  }, [user])
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
   /*
     ========================================================================
@@ -185,8 +196,9 @@ export default function Profile() {
     ========================================================================
   */
   useEffect(() => {
+    let cancelled = false
     async function fetchMyReports() {
-      if (!user) return
+      if (!user?.id) return
       setIsLoadingReports(true)
       setReportsError('')
       try {
@@ -196,25 +208,30 @@ export default function Profile() {
           .eq('reporter_id', user.id)
           .order('created_at', { ascending: false })
 
+        if (cancelled) return
         if (error) {
           throw error
         }
         setMyReports(data || [])
       } catch (err) {
+        if (cancelled) return
         console.error('Error saat fetch riwayat laporan:', err)
         setMyReports([])
         setReportsError(
           formatSupabaseError(err, 'Gagal memuat riwayat laporan Anda.')
         )
       } finally {
-        setIsLoadingReports(false)
+        if (!cancelled) setIsLoadingReports(false)
       }
     }
 
     fetchMyReports()
-  }, [user])
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
-  // Handler Hapus Iklan Milik Sendiri (sekaligus menghapus file gambar di Supabase Storage)
+  // Handler Hapus Iklan Milik Sendiri (hapus DB dulu, baru file Storage agar gambar tidak yatim/rusak)
   const handleDeleteListing = async (listingId, title) => {
     const konfirmasi = window.confirm(
       `Apakah Anda yakin ingin menghapus iklan "${title}"?\nTindakan ini permanen dan tidak dapat dibatalkan.`
@@ -225,12 +242,7 @@ export default function Profile() {
     try {
       const listingToDelete = myListings.find((item) => item.id === listingId)
 
-      // 1. Hapus file fisik foto dari Supabase Storage bucket agar tidak menjadi sampah
-      if (listingToDelete && Array.isArray(listingToDelete.image_urls) && listingToDelete.image_urls.length > 0) {
-        await deleteStorageFiles(listingToDelete.image_urls)
-      }
-
-      // 2. Hapus baris data iklan dari tabel database
+      // 1. Hapus baris data iklan dari tabel database terlebih dahulu
       const { error } = await supabase
         .from('listings')
         .delete()
@@ -241,7 +253,13 @@ export default function Profile() {
         throw error
       }
 
+      // 2. Setelah database berhasil dihapus, bersihkan file fisik foto dari Supabase Storage
+      if (listingToDelete && Array.isArray(listingToDelete.image_urls) && listingToDelete.image_urls.length > 0) {
+        await deleteStorageFiles(listingToDelete.image_urls)
+      }
+
       setMyListings((prev) => prev.filter((item) => item.id !== listingId))
+      setSavedListings((prev) => prev.filter((item) => item.id !== listingId))
       setActionFeedback({
         type: 'success',
         text: `Iklan "${title}" dan file fotonya berhasil dihapus.`,
@@ -318,7 +336,8 @@ export default function Profile() {
       }
 
       setProfileSuccessMsg('Profil berhasil diperbarui!')
-      setTimeout(() => {
+      if (profileTimerRef.current) clearTimeout(profileTimerRef.current)
+      profileTimerRef.current = setTimeout(() => {
         setProfileSuccessMsg('')
         setIsEditingProfile(false)
       }, 1500)
@@ -344,19 +363,7 @@ export default function Profile() {
   const totalNilaiBarang = myListings.reduce((acc, curr) => acc + (Number(curr.price) || 0), 0)
 
   // Agregasi kategori dagangan milik penjual untuk visualisasi ringkas
-  const categoryBreakdown = Object.entries(
-    myListings.reduce((acc, item) => {
-      const cat = item.category || 'Kategori Lainnya'
-      acc[cat] = (acc[cat] || 0) + 1
-      return acc
-    }, {})
-  )
-    .map(([name, count]) => ({
-      name,
-      count,
-      percent: myListings.length > 0 ? Math.round((count / myListings.length) * 100) : 0,
-    }))
-    .sort((a, b) => b.count - a.count)
+  const categoryBreakdown = useMemo(() => buildCategoryStats(myListings), [myListings])
 
   return (
     <div className="min-h-screen bg-slate-50 py-8">
@@ -705,7 +712,12 @@ export default function Profile() {
                 </Link>
               </div>
 
-              {isLoadingListings ? (
+              {listingsError ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+                  <span>{listingsError}</span>
+                </div>
+              ) : isLoadingListings ? (
                 <div className="flex flex-col items-center justify-center py-16 gap-2">
                   <div className="h-7 w-7 animate-spin rounded-full border-2 border-blue-900 border-t-transparent" />
                   <p className="text-xs font-medium text-slate-500">
@@ -837,7 +849,12 @@ export default function Profile() {
                 </Link>
               </div>
 
-              {isLoadingSaved ? (
+              {savedError ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+                  <span>{savedError}</span>
+                </div>
+              ) : isLoadingSaved ? (
                 <div className="flex flex-col items-center justify-center py-16 gap-2">
                   <div className="h-7 w-7 animate-spin rounded-full border-2 border-rose-500 border-t-transparent" />
                   <p className="text-xs font-medium text-slate-500">

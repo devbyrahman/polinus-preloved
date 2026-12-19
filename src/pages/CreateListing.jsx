@@ -1,24 +1,19 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { UploadCloud, X, ArrowLeft, Info, Sparkles, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { categoryList } from '../data/categories'
-import { supabase, deleteStorageFiles } from '../lib/supabase'
+import { supabase, uploadProductImages, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { compressMultipleImages } from '../lib/imageOptimizer'
+import {
+  CONDITION_OPTIONS,
+  formatListingDescription,
+} from '../lib/formatters'
 import {
   validateImageFiles,
   validateListingForm,
   formatSupabaseError,
 } from '../lib/validators'
-
-// Opsi kondisi barang sesuai kesepakatan desain
-const conditionOptions = [
-  '100% Baru',
-  'Mulus (Like New)',
-  'Masih Bagus',
-  'Layak Pakai',
-  'Sering Dipakai',
-]
 
 export default function CreateListing() {
   const navigate = useNavigate()
@@ -52,6 +47,22 @@ export default function CreateListing() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
+  const previewsRef = useRef([])
+  const redirectTimerRef = useRef(null)
+
+  useEffect(() => {
+    previewsRef.current = imagePreviews
+  }, [imagePreviews])
+
+  // Bersihkan seluruh Object URL pratinjau & timer redirect saat komponen dilepas
+  useEffect(() => {
+    return () => {
+      previewsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current)
+      }
+    }
+  }, [])
 
   // Handler umum untuk perubahan input teks, select, dan textarea
   const handleInputChange = (e) => {
@@ -139,6 +150,7 @@ export default function CreateListing() {
   */
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (isSubmitting || isOptimizingImages || successMessage) return
     setErrorMessage('')
     setSuccessMessage('')
 
@@ -157,34 +169,11 @@ export default function CreateListing() {
     }
 
     setIsSubmitting(true)
-    const uploadedImageUrls = []
+    let uploadedImageUrls = []
 
     try {
-      // Step 1: Upload seluruh foto ke bucket 'product_images'
-      for (const file of imageFiles) {
-        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-        const filePath = `${user.id}/${Date.now()}-${safeName}`
-
-        const { error: uploadError } = await supabase.storage
-          .from('product_images')
-          .upload(filePath, file, {
-            contentType: file.type || 'image/webp',
-            cacheControl: '31536000',
-            upsert: false,
-          })
-
-        if (uploadError) {
-          throw uploadError
-        }
-
-        const { data: publicUrlData } = supabase.storage
-          .from('product_images')
-          .getPublicUrl(filePath)
-
-        if (publicUrlData?.publicUrl) {
-          uploadedImageUrls.push(publicUrlData.publicUrl)
-        }
-      }
+      // Step 1: Upload seluruh foto ke bucket 'product_images' dengan nama unik
+      uploadedImageUrls = await uploadProductImages(user.id, imageFiles)
 
       // Pastikan data profil penjual sudah terdaftar di tabel 'profiles' (mencegah error foreign key)
       await supabase.from('profiles').upsert(
@@ -197,10 +186,11 @@ export default function CreateListing() {
       )
 
       // Step 2: Insert data iklan ke tabel 'listings'
-      const finalDescription =
-        formData.isCod && formData.codLocation.trim()
-          ? `${formData.description.trim()}\n\nLokasi COD: ${formData.codLocation.trim()}`
-          : formData.description.trim()
+      const finalDescription = formatListingDescription(
+        formData.description,
+        formData.isCod,
+        formData.codLocation
+      )
 
       const { error: insertError } = await supabase.from('listings').insert({
         seller_id: user.id,
@@ -219,7 +209,7 @@ export default function CreateListing() {
       }
 
       setSuccessMessage('Iklan berhasil ditayangkan! Mengalihkan ke beranda...')
-      setTimeout(() => {
+      redirectTimerRef.current = setTimeout(() => {
         navigate('/')
       }, 900)
     } catch (error) {
@@ -231,9 +221,8 @@ export default function CreateListing() {
       setErrorMessage(
         formatSupabaseError(error, 'Gagal menayangkan iklan. Silakan periksa input Anda dan coba lagi.')
       )
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    } finally {
       setIsSubmitting(false)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }
 
@@ -435,7 +424,7 @@ export default function CreateListing() {
                   onChange={handleInputChange}
                   className="mt-2 w-full rounded-md border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-900"
                 >
-                  {conditionOptions.map((cond) => (
+                  {CONDITION_OPTIONS.map((cond) => (
                     <option key={cond} value={cond}>
                       {cond}
                     </option>
@@ -554,10 +543,14 @@ export default function CreateListing() {
             {/* TOMBOL SUBMIT */}
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isOptimizingImages || Boolean(successMessage)}
               className="mt-2 w-full rounded-lg bg-blue-900 py-3.5 text-center text-sm font-bold text-white shadow-xs transition-colors hover:bg-blue-800 disabled:opacity-50"
             >
-              {isSubmitting ? 'Mengunggah Foto & Menyimpan Iklan...' : 'Tayangkan Iklan'}
+              {isOptimizingImages
+                ? 'Menunggu Kompresi Foto...'
+                : isSubmitting
+                ? 'Mengunggah Foto & Menyimpan Iklan...'
+                : 'Tayangkan Iklan'}
             </button>
           </form>
         </div>

@@ -2,22 +2,19 @@ import { useState, useEffect, useRef } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { UploadCloud, X, ArrowLeft, Info, Sparkles, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { categoryList } from '../data/categories'
-import { supabase, deleteStorageFiles } from '../lib/supabase'
+import { supabase, uploadProductImages, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { compressMultipleImages } from '../lib/imageOptimizer'
+import {
+  CONDITION_OPTIONS,
+  formatListingDescription,
+  parseListingDescription,
+} from '../lib/formatters'
 import {
   validateImageFiles,
   validateListingForm,
   formatSupabaseError,
 } from '../lib/validators'
-
-const conditionOptions = [
-  '100% Baru',
-  'Mulus (Like New)',
-  'Masih Bagus',
-  'Layak Pakai',
-  'Sering Dipakai',
-]
 
 export default function EditListing() {
   const { id } = useParams()
@@ -52,6 +49,22 @@ export default function EditListing() {
   const [newImageMeta, setNewImageMeta] = useState([])
   const [isOptimizingImages, setIsOptimizingImages] = useState(false)
   const [optimizingProgress, setOptimizingProgress] = useState({ current: 0, total: 0 })
+  const newPreviewsRef = useRef([])
+  const redirectTimerRef = useRef(null)
+
+  useEffect(() => {
+    newPreviewsRef.current = newImagePreviews
+  }, [newImagePreviews])
+
+  // Bersihkan Object URL foto baru & timer redirect saat komponen dilepas
+  useEffect(() => {
+    return () => {
+      newPreviewsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current)
+      }
+    }
+  }, [])
 
   /*
     ========================================================================
@@ -59,6 +72,13 @@ export default function EditListing() {
     ========================================================================
   */
   useEffect(() => {
+    let cancelled = false
+    // Reset daftar foto terhapus / error agar tidak terbawa saat berpindah ID iklan
+    setRemovedExistingImages([])
+    setLoadError('')
+    setErrorMessage('')
+    setSuccessMessage('')
+
     async function fetchListingData() {
       setIsLoading(true)
       try {
@@ -68,25 +88,22 @@ export default function EditListing() {
           .eq('id', id)
           .single()
 
+        if (cancelled) return
+
         if (error || !data) {
           setLoadError('Iklan tidak ditemukan atau sudah dihapus.')
           return
         }
 
         // Pastikan hanya pemilik iklan yang bisa mengedit
-        if (user && data.seller_id !== user.id) {
+        if (user?.id && data.seller_id !== user.id) {
           setLoadError('Anda tidak memiliki izin untuk mengedit iklan ini.')
           return
         }
 
-        // Pisahkan jika deskripsi menyimpan catatan lokasi COD
-        let desc = data.description || ''
-        let codLoc = ''
-        const codMatch = desc.match(/\n\nLokasi COD:\s*(.+)$/)
-        if (codMatch) {
-          codLoc = codMatch[1].trim()
-          desc = desc.replace(/\n\nLokasi COD:\s*(.+)$/, '').trim()
-        }
+        const { description: desc, codLocation: codLoc } = parseListingDescription(
+          data.description
+        )
 
         setFormData({
           title: data.title || '',
@@ -101,17 +118,22 @@ export default function EditListing() {
 
         setExistingImages(Array.isArray(data.image_urls) ? data.image_urls : [])
       } catch (err) {
+        if (cancelled) return
         console.error('Error saat memuat data iklan:', err)
         setLoadError(formatSupabaseError(err, 'Terjadi kesalahan saat memuat data iklan.'))
       } finally {
-        setIsLoading(false)
+        if (!cancelled) setIsLoading(false)
       }
     }
 
-    if (id && user) {
+    if (id && user?.id) {
       fetchListingData()
     }
-  }, [id, user, navigate])
+
+    return () => {
+      cancelled = true
+    }
+  }, [id, user?.id])
 
   const handleInputChange = (e) => {
     const { name, value, type, checked } = e.target
@@ -201,6 +223,7 @@ export default function EditListing() {
   */
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (isSubmitting || isOptimizingImages || successMessage) return
     setErrorMessage('')
     setSuccessMessage('')
 
@@ -213,42 +236,22 @@ export default function EditListing() {
     }
 
     setIsSubmitting(true)
-    const newlyUploadedUrls = []
+    let newlyUploadedUrls = []
 
     try {
       // 1. Unggah foto-foto baru jika ada
-      for (const file of newImageFiles) {
-        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-        const filePath = `${user.id}/${Date.now()}-${safeName}`
-
-        const { error: uploadError } = await supabase.storage
-          .from('product_images')
-          .upload(filePath, file, {
-            contentType: file.type || 'image/webp',
-            cacheControl: '31536000',
-            upsert: false,
-          })
-
-        if (uploadError) {
-          throw uploadError
-        }
-
-        const { data: publicUrlData } = supabase.storage
-          .from('product_images')
-          .getPublicUrl(filePath)
-
-        if (publicUrlData?.publicUrl) {
-          newlyUploadedUrls.push(publicUrlData.publicUrl)
-        }
+      if (newImageFiles.length > 0) {
+        newlyUploadedUrls = await uploadProductImages(user.id, newImageFiles)
       }
 
       // Gabungkan foto lama yang dipertahankan dengan foto baru
       const finalImageUrls = [...existingImages, ...newlyUploadedUrls]
 
-      const finalDescription =
-        formData.isCod && formData.codLocation.trim()
-          ? `${formData.description.trim()}\n\nLokasi COD: ${formData.codLocation.trim()}`
-          : formData.description.trim()
+      const finalDescription = formatListingDescription(
+        formData.description,
+        formData.isCod,
+        formData.codLocation
+      )
 
       // 2. Update record di tabel listings
       const { error: updateError } = await supabase
@@ -271,13 +274,13 @@ export default function EditListing() {
         throw updateError
       }
 
-      // 3. Bersihkan foto lama yang telah dihapus dari Supabase Storage
+      // 3. Bersihkan foto lama yang telah dihapus dari Supabase Storage (setelah DB berhasil)
       if (removedExistingImages.length > 0) {
         await deleteStorageFiles(removedExistingImages)
       }
 
       setSuccessMessage('Perubahan iklan berhasil disimpan!')
-      setTimeout(() => {
+      redirectTimerRef.current = setTimeout(() => {
         navigate(`/listing/${id}`)
       }, 900)
     } catch (error) {
@@ -288,9 +291,8 @@ export default function EditListing() {
       setErrorMessage(
         formatSupabaseError(error, 'Gagal memperbarui iklan. Silakan coba lagi.')
       )
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    } finally {
       setIsSubmitting(false)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }
 
@@ -522,7 +524,7 @@ export default function EditListing() {
                   onChange={handleInputChange}
                   className="mt-2 w-full rounded-md border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-900"
                 >
-                  {conditionOptions.map((cond) => (
+                  {CONDITION_OPTIONS.map((cond) => (
                     <option key={cond} value={cond}>
                       {cond}
                     </option>
@@ -634,10 +636,14 @@ export default function EditListing() {
               </Link>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isOptimizingImages || Boolean(successMessage)}
                 className="w-full sm:w-2/3 rounded-lg bg-blue-900 py-3.5 text-center text-sm font-bold text-white shadow-xs transition-colors hover:bg-blue-800 disabled:opacity-50"
               >
-                {isSubmitting ? 'Menyimpan Perubahan...' : 'Simpan Perubahan Iklan'}
+                {isOptimizingImages
+                  ? 'Menunggu Kompresi Foto...'
+                  : isSubmitting
+                  ? 'Menyimpan Perubahan...'
+                  : 'Simpan Perubahan Iklan'}
               </button>
             </div>
           </form>

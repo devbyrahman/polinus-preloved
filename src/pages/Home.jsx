@@ -5,6 +5,7 @@ import ListingSection from '../components/ListingSection'
 import { supabase } from '../lib/supabase'
 import { categoryList } from '../data/categories'
 import { formatSupabaseError } from '../lib/validators'
+import { buildCategoryStats } from '../lib/listings'
 
 export default function Home() {
   const [listings, setListings] = useState([])
@@ -44,30 +45,14 @@ export default function Home() {
       }
       setListings(newestRes.data || [])
 
-      const categoryRows = allCategoriesRes.data || []
+      const categoryRows = allCategoriesRes.error
+        ? newestRes.data || []
+        : allCategoriesRes.data || []
       const totalListings = categoryRows.length
-
-      // Agregasi jumlah barang per kategori untuk visualisasi data
-      const countMap = categoryRows.reduce((acc, row) => {
-        const catName = row.category || 'Kategori Lainnya'
-        acc[catName] = (acc[catName] || 0) + 1
-        return acc
-      }, {})
-
-      const formattedCategories = Object.entries(countMap)
-        .map(([name, count]) => {
-          const matchedMeta = categoryList.find((c) => c.name === name)
-          return {
-            name,
-            count,
-            percent: totalListings > 0 ? Math.round((count / totalListings) * 100) : 0,
-            icon: matchedMeta?.icon || BarChart3,
-          }
-        })
-        .sort((a, b) => b.count - a.count)
+      const formattedCategories = buildCategoryStats(categoryRows, categoryList, BarChart3)
 
       setStats({
-        userCount: usersRes.count ?? 0,
+        userCount: usersRes.error ? 0 : usersRes.count ?? 0,
         listingCount: totalListings,
         categoryStats: formattedCategories,
         isLoading: false,

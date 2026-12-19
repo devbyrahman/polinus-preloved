@@ -1,14 +1,9 @@
 import { Link } from 'react-router-dom'
-
-const formatRupiah = (value) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(value)
-
-const FALLBACK_IMAGE =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='500' viewBox='0 0 400 500'%3E%3Crect width='400' height='500' fill='%23f1f5f9'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='16' font-weight='600' fill='%2394a3b8'%3EPolinus Preloved%3C/text%3E%3C/svg%3E"
+import {
+  formatRupiah,
+  FALLBACK_CARD_IMAGE,
+  getPrimaryImage,
+} from '../lib/formatters'
 
 // Badge pill versi terang: latar biru muda, teks biru
 function Badge({ children }) {
@@ -33,8 +28,7 @@ export default function ProductCard({ product }) {
     image_urls,
   } = product
 
-  const thumbnail =
-    image_urls && image_urls.length > 0 ? image_urls[0] : FALLBACK_IMAGE
+  const thumbnail = getPrimaryImage(image_urls, FALLBACK_CARD_IMAGE)
 
   const hasCod = is_cod ?? isCod ?? (cod_preference === 'COD')
   const hasNego = is_negotiable ?? isNegotiable
@@ -54,7 +48,7 @@ export default function ProductCard({ product }) {
           decoding="async"
           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-102"
           onError={(e) => {
-            e.currentTarget.src = FALLBACK_IMAGE
+            e.currentTarget.src = FALLBACK_CARD_IMAGE
           }}
         />
       </div>

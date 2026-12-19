@@ -16,21 +16,16 @@ import ProductCard from '../components/ProductCard'
 import { supabase, deleteStorageFiles } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import {
+  formatRupiah,
+  FALLBACK_DETAIL_IMAGE,
+  parseListingDescription,
+} from '../lib/formatters'
+import {
   REPORT_REASONS,
   normalizeWhatsApp,
   validateReportForm,
   formatSupabaseError,
 } from '../lib/validators'
-
-const formatRupiah = (value) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(value || 0)
-
-const FALLBACK_DETAIL_IMAGE =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='800' viewBox='0 0 800 800'%3E%3Crect width='800' height='800' fill='%23f1f5f9'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='24' font-weight='600' fill='%2394a3b8'%3EPolinus Preloved%3C/text%3E%3C/svg%3E"
 
 function Badge({ children }) {
   return (
@@ -68,12 +63,14 @@ export default function ListingDetail() {
 
   /*
     ========================================================================
-    FETCH REAL DATA BARANG & PENJUAL DARI SUPABASE
+    FETCH REAL DATA BARANG & PENJUAL DARI SUPABASE (Terpisah dari refresh sesi user)
     ========================================================================
   */
   useEffect(() => {
+    let cancelled = false
     setActiveImageIndex(0)
     setCopied(false)
+    setSimilarProducts([])
     setFeedbackBanner(null)
     setIsReportModalOpen(false)
     setReportReason('')
@@ -92,6 +89,8 @@ export default function ListingDetail() {
           .eq('id', id)
           .single()
 
+        if (cancelled) return
+
         if (error || !data) {
           console.error('Barang tidak ditemukan:', error)
           setListing(null)
@@ -107,19 +106,38 @@ export default function ListingDetail() {
               .neq('id', id)
               .limit(6)
 
-            setSimilarProducts(similar || [])
+            if (!cancelled) {
+              setSimilarProducts(similar || [])
+            }
           }
         }
       } catch (err) {
+        if (cancelled) return
         console.error('Error saat fetch detail barang:', err)
         setListing(null)
       } finally {
-        setIsLoading(false)
+        if (!cancelled) setIsLoading(false)
       }
     }
 
+    if (id) {
+      fetchListingDetail()
+    } else {
+      setListing(null)
+      setIsLoading(false)
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  // Cek status simpan (wishlist) tanpa memuat ulang detail barang saat token auth diperbarui
+  useEffect(() => {
+    let cancelled = false
+
     async function checkSavedStatus() {
-      if (!user || !id) {
+      if (!user?.id || !id) {
         setIsSaved(false)
         return
       }
@@ -131,18 +149,28 @@ export default function ListingDetail() {
           .eq('listing_id', id)
           .maybeSingle()
 
-        setIsSaved(!!data)
+        if (!cancelled) setIsSaved(!!data)
       } catch (err) {
         console.error('Error saat cek status simpan:', err)
-        setIsSaved(false)
+        if (!cancelled) setIsSaved(false)
       }
     }
 
-    if (id) {
-      fetchListingDetail()
-      checkSavedStatus()
+    checkSavedStatus()
+    return () => {
+      cancelled = true
     }
-  }, [id, user])
+  }, [id, user?.id])
+
+  // Tutup modal pelaporan saat tombol Escape ditekan
+  useEffect(() => {
+    if (!isReportModalOpen) return
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsReportModalOpen(false)
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isReportModalOpen])
 
   // UI saat memuat data dari Supabase
   if (isLoading) {
@@ -217,6 +245,10 @@ export default function ListingDetail() {
       : [FALLBACK_DETAIL_IMAGE]
   const activeImage = images[activeImageIndex] || images[0]
 
+  const { description: cleanDescription, codLocation: parsedCodLocation } =
+    parseListingDescription(description)
+  const resolvedCodLocation = cod_location || parsedCodLocation
+
   const hasCod = is_cod ?? isCod ?? (cod_preference === 'COD')
   const hasNego = is_negotiable ?? isNegotiable
 
@@ -259,12 +291,7 @@ export default function ListingDetail() {
 
     setFeedbackBanner(null)
     try {
-      // 1. Bersihkan file foto dari Supabase Storage
-      if (listing && Array.isArray(listing.image_urls) && listing.image_urls.length > 0) {
-        await deleteStorageFiles(listing.image_urls)
-      }
-
-      // 2. Hapus baris data di tabel database
+      // 1. Hapus baris data di tabel database terlebih dahulu agar gambar tidak rusak jika delete gagal
       const { error } = await supabase
         .from('listings')
         .delete()
@@ -272,6 +299,11 @@ export default function ListingDetail() {
         .eq('seller_id', user.id)
 
       if (error) throw error
+
+      // 2. Setelah database terhapus, bersihkan file foto dari Supabase Storage
+      if (listing && Array.isArray(listing.image_urls) && listing.image_urls.length > 0) {
+        await deleteStorageFiles(listing.image_urls)
+      }
 
       navigate('/profile')
     } catch (err) {
@@ -509,7 +541,7 @@ export default function ListingDetail() {
               {condition && <Badge>{condition}</Badge>}
               {category && <Badge>{category}</Badge>}
               {hasCod && (
-                <Badge>{cod_location ? `Bisa COD (${cod_location})` : 'Bisa COD'}</Badge>
+                <Badge>{resolvedCodLocation ? `Bisa COD (${resolvedCodLocation})` : 'Bisa COD'}</Badge>
               )}
               {hasNego ? (
                 <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
@@ -528,7 +560,7 @@ export default function ListingDetail() {
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Deskripsi Barang</h2>
               <p className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-slate-600">
-                {description || 'Tidak ada deskripsi tambahan.'}
+                {cleanDescription || 'Tidak ada deskripsi tambahan.'}
               </p>
             </div>
 
