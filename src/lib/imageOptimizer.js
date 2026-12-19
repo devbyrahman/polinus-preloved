@@ -53,9 +53,10 @@ export async function compressImage(file, options = {}) {
       URL.revokeObjectURL(objectUrl)
 
       let { width, height } = img
+      const wasResized = width > maxWidth || height > maxHeight
 
       // Hitung dimensi baru yang proporsional
-      if (width > maxWidth || height > maxHeight) {
+      if (wasResized) {
         if (width / height > maxWidth / maxHeight) {
           height = Math.round((height * maxWidth) / width)
           width = maxWidth
@@ -111,11 +112,29 @@ export async function compressImage(file, options = {}) {
           canvas.width = 0
           canvas.height = 0
 
-          // Tentukan nama file baru dengan ekstensi .webp
+          // Jika dimensi tidak berubah dan hasil kompresi justru lebih besar, pakai file asli
+          if (!wasResized && blob.size >= file.size) {
+            resolve({
+              file,
+              previewUrl: URL.createObjectURL(file),
+              originalSize: file.size,
+              compressedSize: file.size,
+              reductionPercent: 0,
+              originalFormatted: formatBytes(file.size),
+              compressedFormatted: formatBytes(file.size),
+            })
+            return
+          }
+
+          // Tentukan nama file baru sesuai MIME output canvas
           const baseName = file.name.replace(/\.[^/.]+$/, '')
-          const safeBaseName = baseName.replace(/[^a-zA-Z0-9_-]/g, '_')
-          const isWebp = blob.type === 'image/webp'
-          const extension = isWebp ? '.webp' : '.jpg'
+          const safeBaseName = baseName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'foto'
+          const extension =
+            blob.type === 'image/webp'
+              ? '.webp'
+              : blob.type === 'image/png'
+              ? '.png'
+              : '.jpg'
           const newFileName = `${safeBaseName}${extension}`
 
           const compressedFile = new File([blob], newFileName, {

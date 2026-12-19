@@ -1,4 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
+import { getStoragePathFromUrl } from './formatters'
+
+export { getStoragePathFromUrl }
 
 /*
   ========================================================================
@@ -78,18 +81,48 @@ export const supabase = createClient(
 )
 
 /**
- * Mengekstrak relative path file dari Supabase Storage Public URL
- * Contoh:
- * Input: "https://...supabase.co/storage/v1/object/public/product_images/USER_ID/179327...jpg"
- * Output: "USER_ID/179327...jpg"
+ * Mengunggah sekumpulan file gambar ke bucket Supabase Storage dengan nama unik
+ * untuk mencegah bentrokan nama file (collision) saat upload bersamaan.
  */
-export function getStoragePathFromUrl(url, bucketName = 'product_images') {
-  if (!url || typeof url !== 'string') return null
-  const marker = `/${bucketName}/`
-  const index = url.indexOf(marker)
-  if (index === -1) return null
-  const fullPath = url.slice(index + marker.length)
-  return decodeURIComponent(fullPath.split('?')[0])
+export async function uploadProductImages(userId, files, bucketName = 'product_images') {
+  const uploadedUrls = []
+  const timestamp = Date.now()
+
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i]
+    const safeName = String(file.name || `foto-${i}.webp`).replace(/[^a-zA-Z0-9._-]/g, '_')
+    const uniqueSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : Math.random().toString(36).slice(2, 10)
+    const filePath = `${userId}/${timestamp}-${i}-${uniqueSuffix}-${safeName}`
+
+    const { error: uploadError } = await supabase.storage
+      .from(bucketName)
+      .upload(filePath, file, {
+        contentType: file.type || 'image/webp',
+        cacheControl: '31536000',
+        upsert: false,
+      })
+
+    if (uploadError) {
+      // Bersihkan file yang sudah terlanjur terunggah sebelum melempar error
+      if (uploadedUrls.length > 0) {
+        await deleteStorageFiles(uploadedUrls, bucketName)
+      }
+      throw uploadError
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from(bucketName)
+      .getPublicUrl(filePath)
+
+    if (publicUrlData?.publicUrl) {
+      uploadedUrls.push(publicUrlData.publicUrl)
+    }
+  }
+
+  return uploadedUrls
 }
 
 /**

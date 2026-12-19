@@ -1,3 +1,5 @@
+import { CONDITION_OPTIONS, formatListingDescription } from './formatters.js'
+
 /**
  * Modul Validasi Input & Error Handling Terpusat (Client-Side)
  * Mendukung konsistensi validasi di seluruh form aplikasi Polinus Preloved.
@@ -96,16 +98,22 @@ export function validateImageFiles(files) {
   const maxRawSizeBytes = 15 * 1024 * 1024 // 15 MB per foto sebelum kompresi
 
   for (const file of files) {
-    if (!file.type.startsWith('image/') && !allowedTypes.includes(file.type)) {
+    if (!file) {
+      return { valid: false, message: 'File foto tidak valid.' }
+    }
+    const fileType = String(file.type || '').toLowerCase()
+    const fileName = String(file.name || '').toLowerCase()
+    const hasImageExt = /\.(jpe?g|png|webp|heic|heif)$/.test(fileName)
+    if (!fileType.startsWith('image/') && !allowedTypes.includes(fileType) && !hasImageExt) {
       return {
         valid: false,
-        message: `File "${file.name}" bukan format gambar yang didukung (JPG, PNG, WebP).`,
+        message: `File "${file.name || 'tanpa nama'}" bukan format gambar yang didukung (JPG, PNG, WebP).`,
       }
     }
     if (file.size > maxRawSizeBytes) {
       return {
         valid: false,
-        message: `Ukuran file "${file.name}" terlalu besar (maksimal 15 MB per foto).`,
+        message: `Ukuran file "${file.name || 'tanpa nama'}" terlalu besar (maksimal 15 MB per foto).`,
       }
     }
   }
@@ -135,8 +143,8 @@ export function validateListingForm(formData, totalImagesCount) {
     return { valid: false, message: 'Mohon pilih kategori barang yang sesuai.' }
   }
 
-  if (!formData.condition) {
-    return { valid: false, message: 'Mohon pilih kondisi barang.' }
+  if (!formData.condition || !CONDITION_OPTIONS.includes(formData.condition)) {
+    return { valid: false, message: 'Mohon pilih kondisi barang yang valid.' }
   }
 
   const priceNum = Number(formData.price)
@@ -161,6 +169,19 @@ export function validateListingForm(formData, totalImagesCount) {
   const codLocation = String(formData.codLocation || '').trim()
   if (codLocation.length > 100) {
     return { valid: false, message: 'Lokasi COD maksimal 100 karakter.' }
+  }
+
+  // Pastikan gabungan deskripsi + catatan Lokasi COD tidak melebihi batas CHECK server (2.000 karakter)
+  const combinedDescription = formatListingDescription(
+    description,
+    Boolean(formData.isCod),
+    codLocation
+  )
+  if (combinedDescription.length > 2000) {
+    return {
+      valid: false,
+      message: 'Total panjang deskripsi beserta lokasi COD melebihi batas 2.000 karakter.',
+    }
   }
 
   return { valid: true }
